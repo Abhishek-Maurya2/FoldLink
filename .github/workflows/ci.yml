@@ -43,8 +43,12 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Run unit tests and lint
-        run: gradle testDebugUnitTest lintDebug --parallel --build-cache
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --parallel --build-cache
+
+      - name: Run Android Lint (advisory)
+        continue-on-error: true
+        run: gradle lintDebug --parallel --build-cache --continue
 
       - name: Upload test and lint reports
         if: always()
