@@ -120,6 +120,18 @@ class MainActivity : ComponentActivity() {
                         onAnswerCall = controller::answerPhoneCall,
                         onEndCall = controller::endPhoneCall,
                         onToggleCallSpeaker = controller::toggleCallSpeaker,
+                        loadNotifAppIconBitmap = controller::loadNotifAppIconBitmap,
+                        onOpenNotification = { notif ->
+                            controller.openNotificationInWindow(
+                                callerContext = this@MainActivity,
+                                notifKey = notif.key,
+                                packageName = notif.pkg,
+                                appName = notif.appName
+                            )
+                        },
+                        onSendNotifAction = controller::sendInAppNotifAction,
+                        onDismissNotification = controller::dismissInAppNotification,
+                        onRefreshNotifications = controller::requestNotifSyncRefresh,
                         onCopyDiagnostics = controller::copyDiagnosticsToClipboard,
                         onUpdateSettings = controller::updateSettings,
                         onClearBanners = controller::clearBanners

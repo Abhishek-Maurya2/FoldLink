@@ -25,6 +25,10 @@ data class CompanionStrings(
     val castingToPrefix: String,
     val aodDoubleTapExit: String,
     val notifText: String,
+    val notifPermTitle: String,
+    val notifPermSubtitle: String,
+    val enableNotifAccess: String,
+    val notifSyncToggleLabel: String,
     val isRtl: Boolean = false
 )
 
@@ -52,7 +56,11 @@ object CompanionI18n {
             previewStatusLine = "Vista previa • Doble toque para salir",
             castingToPrefix = "Proyectando en",
             aodDoubleTapExit = "FoldLink • Doble toque para salir",
-            notifText = "Compartiendo iconos, control de llamadas y relevo con FoldLink"
+            notifText = "Compartiendo iconos, control de llamadas y relevo con FoldLink",
+            notifPermTitle = "3. Sincronizar notificaciones del móvil",
+            notifPermSubtitle = "Muestra tus notificaciones del teléfono en el equipo conectado con respuestas rápidas, acciones y apertura directa.",
+            enableNotifAccess = "Permitir acceso a notificaciones",
+            notifSyncToggleLabel = "Sincronizar notificaciones al conectar"
         )
         "pt" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -76,7 +84,11 @@ object CompanionI18n {
             previewStatusLine = "Prévia • Toque duas vezes para sair",
             castingToPrefix = "Projetando em",
             aodDoubleTapExit = "FoldLink • Toque duas vezes para sair",
-            notifText = "Compartilhando ícones, chamadas e continuidade com FoldLink"
+            notifText = "Compartilhando ícones, chamadas e continuidade com FoldLink",
+            notifPermTitle = "3. Sincronizar notificações do celular",
+            notifPermSubtitle = "Espelha as notificações do telefone no computador com resposta rápida, ações e abertura direta.",
+            enableNotifAccess = "Permitir acesso às notificações",
+            notifSyncToggleLabel = "Sincronizar notificações quando conectado"
         )
         "fr" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -100,7 +112,11 @@ object CompanionI18n {
             previewStatusLine = "Aperçu • Double appui pour quitter",
             castingToPrefix = "Projection sur",
             aodDoubleTapExit = "FoldLink • Double appui pour quitter",
-            notifText = "Partage d'icônes, appels et relais avec FoldLink"
+            notifText = "Partage d'icônes, appels et relais avec FoldLink",
+            notifPermTitle = "3. Synchroniser les notifications du téléphone",
+            notifPermSubtitle = "Affiche vos notifications sur l'ordinateur avec réponse rapide, actions et ouverture directe.",
+            enableNotifAccess = "Autoriser l'accès aux notifications",
+            notifSyncToggleLabel = "Synchroniser les notifications une fois connecté"
         )
         "de" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -124,7 +140,11 @@ object CompanionI18n {
             previewStatusLine = "Vorschau • Doppeltippen zum Beenden",
             castingToPrefix = "Übertragung an",
             aodDoubleTapExit = "FoldLink • Doppeltippen zum Beenden",
-            notifText = "Teilt Symbole, Anrufsteuerung und Übergabe mit FoldLink"
+            notifText = "Teilt Symbole, Anrufsteuerung und Übergabe mit FoldLink",
+            notifPermTitle = "3. Telefonbenachrichtigungen synchronisieren",
+            notifPermSubtitle = "Spiegelt Benachrichtigungen auf das Host-Gerät mit Direktantwort, Aktionen und Öffnen per Tipp.",
+            enableNotifAccess = "Benachrichtigungszugriff erlauben",
+            notifSyncToggleLabel = "Benachrichtigungen bei Verbindung synchronisieren"
         )
         "it" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -148,7 +168,11 @@ object CompanionI18n {
             previewStatusLine = "Anteprima • Doppio tocco per uscire",
             castingToPrefix = "Proiezione su",
             aodDoubleTapExit = "FoldLink • Doppio tocco per uscire",
-            notifText = "Condivisione icone, chiamate e passaggio con FoldLink"
+            notifText = "Condivisione icone, chiamate e passaggio con FoldLink",
+            notifPermTitle = "3. Sincronizza le notifiche del telefono",
+            notifPermSubtitle = "Mostra le notifiche del telefono sul dispositivo host con risposta rapida, azioni e apertura diretta.",
+            enableNotifAccess = "Consenti accesso alle notifiche",
+            notifSyncToggleLabel = "Sincronizza notifiche quando connesso"
         )
         "zh" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -172,7 +196,11 @@ object CompanionI18n {
             previewStatusLine = "预览 • 双击退出",
             castingToPrefix = "正在投射到",
             aodDoubleTapExit = "FoldLink • 双击退出",
-            notifText = "正在与 FoldLink 共享图标、通话控制与接力"
+            notifText = "正在与 FoldLink 共享图标、通话控制与接力",
+            notifPermTitle = "3. 同步手机通知",
+            notifPermSubtitle = "将手机通知镜像到连接的设备，支持快捷回复、通知操作和点击打开。",
+            enableNotifAccess = "允许通知访问权限",
+            notifSyncToggleLabel = "连接时自动同步通知"
         )
         "ja" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -196,7 +224,11 @@ object CompanionI18n {
             previewStatusLine = "プレビュー • ダブルタップで終了",
             castingToPrefix = "投影先:",
             aodDoubleTapExit = "FoldLink • ダブルタップで終了",
-            notifText = "FoldLink とアイコン・通話制御・引き継ぎを共有中"
+            notifText = "FoldLink とアイコン・通話制御・引き継ぎを共有中",
+            notifPermTitle = "3. スマホ通知を同期",
+            notifPermSubtitle = "スマホの通知をホスト端末にミラーリングし、クイック返信や操作、アプリ起動に対応します。",
+            enableNotifAccess = "通知へのアクセスを許可",
+            notifSyncToggleLabel = "接続中に通知を同期する"
         )
         "ko" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -220,7 +252,11 @@ object CompanionI18n {
             previewStatusLine = "미리보기 • 두 번 탭하여 종료",
             castingToPrefix = "투사 중:",
             aodDoubleTapExit = "FoldLink • 두 번 탭하여 종료",
-            notifText = "FoldLink와 아이콘, 통화 제어 및 이어하기 공유 중"
+            notifText = "FoldLink와 아이콘, 통화 제어 및 이어하기 공유 중",
+            notifPermTitle = "3. 휴대폰 알림 동기화",
+            notifPermSubtitle = "휴대폰 알림을 호스트 기기에 표시하며 빠른 답장, 알림 작업 및 바로 열기를 지원합니다.",
+            enableNotifAccess = "알림 접근 허용",
+            notifSyncToggleLabel = "연결 시 알림 동기화"
         )
         "ar" -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -245,6 +281,10 @@ object CompanionI18n {
             castingToPrefix = "جارٍ البث إلى",
             aodDoubleTapExit = "FoldLink • انقر مرتين للخروج",
             notifText = "مشاركة الأيقونات والمكالمات مع FoldLink",
+            notifPermTitle = "3. مزامنة إشعارات الهاتف",
+            notifPermSubtitle = "يعرض إشعارات هاتفك على الجهاز المضيف مع الرد السريع والإجراءات والفتح المباشر.",
+            enableNotifAccess = "السماح بالوصول إلى الإشعارات",
+            notifSyncToggleLabel = "مزامنة الإشعارات أثناء الاتصال",
             isRtl = true
         )
         "hi" -> CompanionStrings(
@@ -269,7 +309,11 @@ object CompanionI18n {
             previewStatusLine = "प्रीव्यू • बाहर निकलने के लिए डबल-टैप करें",
             castingToPrefix = "कास्ट हो रहा है:",
             aodDoubleTapExit = "FoldLink • बाहर निकलने के लिए डबल-टैप करें",
-            notifText = "FoldLink के साथ आइकन, कॉल नियंत्रण और हैंडऑफ़ साझा किया जा रहा है"
+            notifText = "FoldLink के साथ आइकन, कॉल नियंत्रण और हैंडऑफ़ साझा किया जा रहा है",
+            notifPermTitle = "3. फ़ोन नोटिफ़िकेशन सिंक करें",
+            notifPermSubtitle = "क्विक रिप्लाई, एक्शन बटन और टैप-टू-ओपन के साथ होस्ट डिवाइस पर फ़ोन नोटिफ़िकेशन दिखाता है।",
+            enableNotifAccess = "नोटिफ़िकेशन एक्सेस की अनुमति दें",
+            notifSyncToggleLabel = "कनेक्ट होने पर नोटिफ़िकेशन सिंक करें"
         )
         else -> CompanionStrings(
             title = "FoldLink Companion v5.0",
@@ -293,7 +337,11 @@ object CompanionI18n {
             previewStatusLine = "Preview • Double-tap to exit",
             castingToPrefix = "Casting to",
             aodDoubleTapExit = "FoldLink • Double-tap to exit",
-            notifText = "Sharing app icons, call control, and handoff with FoldLink"
+            notifText = "Sharing app icons, call control, and handoff with FoldLink",
+            notifPermTitle = "3. Sync phone notifications",
+            notifPermSubtitle = "Mirrors your phone's notifications to your host device with inline reply, actions, and tap-to-open.",
+            enableNotifAccess = "Allow notification access",
+            notifSyncToggleLabel = "Sync notifications while connected"
         )
     }
 }

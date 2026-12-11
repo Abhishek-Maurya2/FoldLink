@@ -37,7 +37,9 @@ import com.foldlink.app.clipboard.ClipboardStatusKind
 import com.foldlink.app.clipboard.ClipboardSyncManager
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.CompanionClient
+import com.foldlink.app.companion.NotifAccessState
 import com.foldlink.app.companion.PhoneCallState
+import com.foldlink.app.companion.PhoneNotification
 import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DeviceAppRepository
 import com.foldlink.app.device.DeviceInspector
@@ -52,6 +54,8 @@ import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.AppStrings
 import com.foldlink.app.i18n.DONATE_URL
 import com.foldlink.app.i18n.stringsForCode
+import com.foldlink.app.notifications.PhoneAppNotifGroup
+import com.foldlink.app.notifications.PhoneNotificationSyncManager
 import com.foldlink.app.scrcpy.ScrcpyAudioBridge
 import com.foldlink.app.scrcpy.ScrcpySession
 import com.foldlink.app.util.DiagnosticLogBuffer
@@ -101,7 +105,10 @@ data class FoldLinkCoreState(
     val callStatus: CallStatus = CallStatus(),
     val audioStreaming: Boolean = false,
     val audioMuted: Boolean = false,
-    val remoteDisplays: List<RemoteDisplayInfo> = listOf(RemoteDisplayInfo(0, "Display 0"))
+    val remoteDisplays: List<RemoteDisplayInfo> = listOf(RemoteDisplayInfo(0, "Display 0")),
+    val phoneNotifications: List<PhoneNotification> = emptyList(),
+    val phoneNotificationGroups: List<PhoneAppNotifGroup> = emptyList(),
+    val notifAccessState: NotifAccessState = NotifAccessState()
 )
 
 /**
@@ -120,6 +127,7 @@ class FoldLinkController(private val appContext: Context) {
     val appRepository = DeviceAppRepository(appContext)
     val companionClient = CompanionClient()
     val audioBridge = ScrcpyAudioBridge(appContext)
+    val notificationSyncManager: PhoneNotificationSyncManager
 
     private val _state = MutableStateFlow(FoldLinkCoreState(settings = loadSettings()))
     val state: StateFlow<FoldLinkCoreState> = _state.asStateFlow()
@@ -171,6 +179,33 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     init {
+        notificationSyncManager = PhoneNotificationSyncManager(
+            context = appContext,
+            fallbackAppIconFileProvider = { pkg ->
+                val serial = _state.value.deviceProfile?.serial
+                if (serial != null) appRepository.findCachedIconFile(serial, pkg) else null
+            },
+            onSendAction = { key, actionIndex, replyText ->
+                companionClient.sendNotifAction(key, actionIndex, replyText)
+            },
+            onSendDismiss = { key ->
+                companionClient.sendNotifDismiss(key)
+            },
+            onSendConfig = { enabled, excludeSensitive, cachedPkgs ->
+                companionClient.sendNotifSyncConfig(enabled, excludeSensitive, cachedPkgs)
+            },
+            onRequestSync = {
+                companionClient.sendNotifSyncRequest()
+            },
+            scope = scope
+        )
+        notificationSyncManager.updateSyncSettings(
+            enabled = _state.value.settings.syncNotifications,
+            toSystemShade = _state.value.settings.syncNotificationsToSystemShade,
+            excludeSensitiveApps = _state.value.settings.excludeSensitiveApps,
+            pushToCompanion = false
+        )
+
         clipboardSyncManager.autoSyncEnabled = _state.value.settings.autoSyncClipboard
         clipboardSyncManager.start()
         discoveryManager.start()
@@ -245,10 +280,18 @@ class FoldLinkController(private val appContext: Context) {
             }
         }
 
-        // Companion bridge collectors (official icons, call control, mobile handoff)
+        // Companion bridge collectors (official icons, call control, mobile handoff, notification sync)
+        var wasCompanionConnected = false
         scope.launch {
             companionClient.isConnected.collect { connected ->
                 _state.update { it.copy(companionConnected = connected) }
+                if (connected) {
+                    wasCompanionConnected = true
+                    notificationSyncManager.onCompanionConnected()
+                } else if (wasCompanionConnected) {
+                    wasCompanionConnected = false
+                    notificationSyncManager.onCompanionDisconnected()
+                }
             }
         }
         scope.launch {
@@ -262,12 +305,33 @@ class FoldLinkController(private val appContext: Context) {
         scope.launch {
             companionClient.callStatus.collect { callStatus ->
                 _state.update { it.copy(callStatus = callStatus) }
+                notificationSyncManager.onCallStatusChanged(callStatus)
                 // Duck/mute media audio automatically during active phone calls, restore on IDLE
                 if (callStatus.state == PhoneCallState.OFFHOOK) {
                     audioBridge.setMuted(true)
                 } else if (callStatus.state == PhoneCallState.IDLE) {
                     audioBridge.setMuted(userMutedAudio)
                 }
+            }
+        }
+        scope.launch {
+            companionClient.notifEvents.collect { event ->
+                notificationSyncManager.handleCompanionEvent(event)
+            }
+        }
+        scope.launch {
+            notificationSyncManager.activeNotifications.collect { list ->
+                _state.update { it.copy(phoneNotifications = list) }
+            }
+        }
+        scope.launch {
+            notificationSyncManager.groupedNotifications.collect { groups ->
+                _state.update { it.copy(phoneNotificationGroups = groups) }
+            }
+        }
+        scope.launch {
+            notificationSyncManager.accessState.collect { access ->
+                _state.update { it.copy(notifAccessState = access) }
             }
         }
         scope.launch {
@@ -1131,8 +1195,17 @@ class FoldLinkController(private val appContext: Context) {
                                 "dumpsys deviceidle whitelist +com.foldlink.companion 2>/dev/null; " +
                                 "cmd appops set com.foldlink.companion RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
                                 "cmd appops set com.foldlink.companion RUN_IN_BACKGROUND allow 2>/dev/null; " +
+                                "cmd appops set com.foldlink.companion ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null; " +
+                                "if cmd notification allow_listener com.foldlink.companion/com.foldlink.companion.FoldLinkNotificationListener 2>/dev/null; then true; else " +
+                                "CUR=\$(settings get secure enabled_notification_listeners 2>/dev/null); " +
+                                "COMP=\"com.foldlink.companion/com.foldlink.companion.FoldLinkNotificationListener\"; " +
+                                "case \"\$CUR\" in *\"\$COMP\"*) ;; \"\"|\"null\") settings put secure enabled_notification_listeners \"\$COMP\" 2>/dev/null ;; *) settings put secure enabled_notification_listeners \"\$CUR:\$COMP\" 2>/dev/null ;; esac; fi; " +
                                 "true"
                         )
+                        delay(500)
+                        if (companionClient.isConnected.value && !_state.value.notifAccessState.listenerGranted) {
+                            companionClient.sendNotifSyncRequest()
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -1291,6 +1364,127 @@ class FoldLinkController(private val appContext: Context) {
 
     fun loadAppIconBitmap(iconPath: String?): Bitmap? = appRepository.loadIconBitmap(iconPath)
 
+    // ---- Phone Notification Sync Actions & Tap-to-Open ----
+
+    fun loadNotifAppIconBitmap(packageName: String): Bitmap? {
+        notificationSyncManager.loadAppIconBitmap(packageName)?.let { return it }
+        val appIconPath = _state.value.installedApps.firstOrNull { it.packageName == packageName }?.iconPath
+        return appRepository.loadIconBitmap(appIconPath)
+    }
+
+    fun onShadeNotifAction(key: String, actionIndex: Int, replyText: String?) {
+        notificationSyncManager.triggerActionFromShade(key, actionIndex, replyText)
+    }
+
+    fun onShadeNotifDismissed(key: String) {
+        notificationSyncManager.dismissFromShade(key)
+    }
+
+    fun onShadeNotifAppGroupDismissed(pkg: String) {
+        notificationSyncManager.dismissAppGroupFromShade(pkg)
+    }
+
+    fun sendInAppNotifAction(key: String, actionIndex: Int, replyText: String? = null) {
+        notificationSyncManager.triggerActionFromShade(key, actionIndex, replyText)
+    }
+
+    fun dismissInAppNotification(key: String) {
+        notificationSyncManager.dismissFromInApp(key)
+    }
+
+    fun requestNotifSyncRefresh() {
+        if (companionClient.isConnected.value) {
+            companionClient.sendNotifSyncRequest()
+        }
+    }
+
+    fun openNotificationInWindow(
+        callerContext: Context,
+        notifKey: String,
+        packageName: String,
+        appName: String? = null
+    ) {
+        val s = currentStrings()
+        if (activeAdbClient == null) {
+            showToast(s.connectPhoneFirst)
+            if (callerContext !is MainActivity && callerContext !is CastWindowActivity) {
+                runCatching {
+                    callerContext.startActivity(
+                        Intent(callerContext, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+                    )
+                }
+            }
+            return
+        }
+
+        pruneDeadWindows()
+
+        val existingAppWin = openWindows[packageName]?.get()
+        if (existingAppWin != null && !existingAppWin.isFinishing && !existingAppWin.isDestroyed) {
+            focusWindow(callerContext, packageName, existingAppWin)
+            existingAppWin.enqueuePendingNotificationOpen(notifKey)
+            return
+        }
+
+        val maxWin = _state.value.settings.maxSimultaneousWindows.coerceIn(1, 5)
+        if (openWindows.size >= maxWin) {
+            val fallbackWinKey = listOf(
+                "mode:${DisplayMode.DESKTOP_DEX.id}",
+                "mode:${DisplayMode.NATIVE_MIRROR.id}"
+            ).firstOrNull { wk ->
+                val w = openWindows[wk]?.get()
+                w != null && !w.isFinishing && !w.isDestroyed
+            }
+            val fallbackWin = fallbackWinKey?.let { openWindows[it]?.get() }
+            if (fallbackWin != null) {
+                focusWindow(callerContext, fallbackWinKey, fallbackWin)
+                fallbackWin.enqueuePendingNotificationOpen(notifKey)
+                return
+            }
+            showToast(s.maxWindowsReached(maxWin))
+            return
+        }
+
+        val matchingApp = _state.value.installedApps.firstOrNull { it.packageName == packageName }
+        val resolvedTitle = matchingApp?.name ?: appName?.takeIf { it.isNotBlank() } ?: packageName
+        val resolvedIconPath = matchingApp?.iconPath
+            ?: notificationSyncManager.resolveAppIconFile(packageName)?.absolutePath
+        val phoneDefaultMode = if (_state.value.deviceProfile?.foldPosture == FoldPosture.UNFOLDED) {
+            DisplayMode.FOLD_INNER_LANDSCAPE
+        } else {
+            DisplayMode.SMARTPHONE_PORTRAIT
+        }
+        val serial = _state.value.deviceProfile?.serial
+        if (serial != null) {
+            val nextRecents = appRepository.recordRecentApp(serial, packageName)
+            _state.update { it.copy(recentPackages = nextRecents) }
+        }
+        openCastWindow(
+            callerContext = callerContext,
+            windowKey = packageName,
+            title = resolvedTitle,
+            mode = phoneDefaultMode,
+            packageName = packageName,
+            iconPath = resolvedIconPath,
+            pendingNotifKey = notifKey
+        )
+    }
+
+    private fun focusWindow(callerContext: Context, windowKey: String, existingWindow: CastWindowActivity) {
+        try {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.moveTaskToFront(existingWindow.taskId, ActivityManager.MOVE_TASK_WITH_HOME)
+        } catch (_: Exception) {
+            val refocus = Intent(callerContext, CastWindowActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(CastWindowActivity.EXTRA_WINDOW_KEY, windowKey)
+            }
+            callerContext.startActivity(refocus)
+        }
+    }
+
     // ---- Pinnable Desktop Shortcuts ----
 
     fun pinAppShortcut(callerContext: Context, app: RemoteAppInfo) {
@@ -1380,7 +1574,8 @@ class FoldLinkController(private val appContext: Context) {
         title: String,
         mode: DisplayMode,
         packageName: String?,
-        iconPath: String?
+        iconPath: String?,
+        pendingNotifKey: String? = null
     ) {
         val s = currentStrings()
         if (activeAdbClient == null) {
@@ -1393,18 +1588,11 @@ class FoldLinkController(private val appContext: Context) {
         val existingWindow = openWindows[windowKey]?.get()
         if (existingWindow != null && !existingWindow.isFinishing && !existingWindow.isDestroyed) {
             DiagnosticLogBuffer.i(TAG, "Focusing already-open window: $windowKey")
-            try {
-                val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                am.moveTaskToFront(existingWindow.taskId, ActivityManager.MOVE_TASK_WITH_HOME)
-                return
-            } catch (_: Exception) {
-                val refocus = Intent(callerContext, CastWindowActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putExtra(CastWindowActivity.EXTRA_WINDOW_KEY, windowKey)
-                }
-                callerContext.startActivity(refocus)
-                return
+            focusWindow(callerContext, windowKey, existingWindow)
+            if (!pendingNotifKey.isNullOrBlank()) {
+                existingWindow.enqueuePendingNotificationOpen(pendingNotifKey)
             }
+            return
         }
 
         val maxWin = _state.value.settings.maxSimultaneousWindows.coerceIn(1, 5)
@@ -1431,6 +1619,9 @@ class FoldLinkController(private val appContext: Context) {
             putExtra(CastWindowActivity.EXTRA_MODE_ID, mode.id)
             putExtra(CastWindowActivity.EXTRA_PACKAGE_NAME, packageName)
             putExtra(CastWindowActivity.EXTRA_ICON_PATH, iconPath)
+            if (!pendingNotifKey.isNullOrBlank()) {
+                putExtra(CastWindowActivity.EXTRA_PENDING_NOTIF_KEY, pendingNotifKey)
+            }
         }
 
         val dm = callerContext.resources.displayMetrics
@@ -1606,6 +1797,18 @@ class FoldLinkController(private val appContext: Context) {
             _state.value.connectionStatus == ConnectionStatus.DISCONNECTED
         ) {
             tryAutoReconnectIfConfigured()
+        }
+
+        if (prev.syncNotifications != next.syncNotifications ||
+            prev.syncNotificationsToSystemShade != next.syncNotificationsToSystemShade ||
+            prev.excludeSensitiveApps != next.excludeSensitiveApps
+        ) {
+            notificationSyncManager.updateSyncSettings(
+                enabled = next.syncNotifications,
+                toSystemShade = next.syncNotificationsToSystemShade,
+                excludeSensitiveApps = next.excludeSensitiveApps,
+                pushToCompanion = companionClient.isConnected.value
+            )
         }
     }
 
@@ -1819,6 +2022,8 @@ class FoldLinkController(private val appContext: Context) {
             lowLatencyWifiMode = settingsPrefs.getBoolean("low_latency_wifi", true),
             directLanTurbo = settingsPrefs.getBoolean("direct_lan_turbo", true),
             autoConnectKnownDevices = settingsPrefs.getBoolean("auto_connect_known", true),
+            syncNotifications = settingsPrefs.getBoolean("sync_notifications", true),
+            syncNotificationsToSystemShade = settingsPrefs.getBoolean("sync_notifications_shade", true),
             languageCode = langCode
         )
     }
@@ -1842,6 +2047,8 @@ class FoldLinkController(private val appContext: Context) {
             .putBoolean("low_latency_wifi", s.lowLatencyWifiMode)
             .putBoolean("direct_lan_turbo", s.directLanTurbo)
             .putBoolean("auto_connect_known", s.autoConnectKnownDevices)
+            .putBoolean("sync_notifications", s.syncNotifications)
+            .putBoolean("sync_notifications_shade", s.syncNotificationsToSystemShade)
             .putString("app_language", s.languageCode)
             .apply()
     }

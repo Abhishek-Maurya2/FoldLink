@@ -232,7 +232,25 @@ val portugueseStrings = AppStrings(
     postureHalfOpened = "Flex / Semiaberto",
     postureUnfolded = "Desdobrado (Interna)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Modo Desktop"
+    desktopFullName = "Modo Desktop",
+
+    tabNotifications = "Alertas",
+    notificationsCenterTitle = "Notificações do telefone",
+    notificationsEmpty = "Nenhuma notificação ativa no telefone",
+    notificationsSyncPaused = "Sincronização de notificações pausada em Configurações",
+    notificationsListenerMissingBanner = "O acesso às notificações não foi concedido no FoldLink Companion. Abra o FoldLink Companion → Acesso a notificações para ativar.",
+    notificationsOpenInWindow = "Abrir",
+    notificationsDismiss = "Dispensar",
+    notificationsReplyPlaceholder = "Escrever resposta...",
+    notificationsSendReply = "Enviar",
+    notificationsRefresh = "Sincronizar",
+    switchSyncNotifications = "Sincronizar notificações do telefone (Central)",
+    switchSyncNotificationsShade = "Espelhar notificações na barra do sistema",
+    notifKindCall = "Chamada",
+    notifKindMedia = "Mídia",
+    notifKindProgress = "Progresso",
+    notifKindOngoing = "Em andamento",
+    notifKindSilent = "Silenciosa"
 )
 
 val frenchStrings = AppStrings(
@@ -467,7 +485,25 @@ val frenchStrings = AppStrings(
     postureHalfOpened = "Flex / Mi-ouvert",
     postureUnfolded = "Déplié (Interne)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Mode Bureau"
+    desktopFullName = "Mode Bureau",
+
+    tabNotifications = "Alertes",
+    notificationsCenterTitle = "Notifications du téléphone",
+    notificationsEmpty = "Aucune notification active sur votre téléphone",
+    notificationsSyncPaused = "La synchronisation des notifications est en pause dans les paramètres",
+    notificationsListenerMissingBanner = "L'accès aux notifications n'est pas accordé dans FoldLink Companion. Ouvrez FoldLink Companion → Accès aux notifications pour l'activer.",
+    notificationsOpenInWindow = "Ouvrir",
+    notificationsDismiss = "Ignorer",
+    notificationsReplyPlaceholder = "Écrire une réponse...",
+    notificationsSendReply = "Envoyer",
+    notificationsRefresh = "Synchro",
+    switchSyncNotifications = "Synchroniser les notifications du téléphone",
+    switchSyncNotificationsShade = "Afficher les notifications dans le panneau système",
+    notifKindCall = "Appel",
+    notifKindMedia = "Média",
+    notifKindProgress = "Progression",
+    notifKindOngoing = "En cours",
+    notifKindSilent = "Silencieuse"
 )
 
 val germanStrings = AppStrings(
@@ -702,7 +738,25 @@ val germanStrings = AppStrings(
     postureHalfOpened = "Flex / Halb offen",
     postureUnfolded = "Aufgeklappt (Innen)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Desktop-Modus"
+    desktopFullName = "Desktop-Modus",
+
+    tabNotifications = "Mitteil.",
+    notificationsCenterTitle = "Telefon-Benachrichtigungen",
+    notificationsEmpty = "Keine aktiven Benachrichtigungen auf deinem Telefon",
+    notificationsSyncPaused = "Benachrichtigungssynchronisierung ist in den Einstellungen pausiert",
+    notificationsListenerMissingBanner = "Der Benachrichtigungszugriff wurde in FoldLink Companion nicht erteilt. Öffne FoldLink Companion → Benachrichtigungszugriff.",
+    notificationsOpenInWindow = "Öffnen",
+    notificationsDismiss = "Verwerfen",
+    notificationsReplyPlaceholder = "Antwort schreiben...",
+    notificationsSendReply = "Senden",
+    notificationsRefresh = "Sync",
+    switchSyncNotifications = "Telefon-Benachrichtigungen synchronisieren",
+    switchSyncNotificationsShade = "Benachrichtigungen im Systembereich anzeigen",
+    notifKindCall = "Anruf",
+    notifKindMedia = "Medien",
+    notifKindProgress = "Fortschritt",
+    notifKindOngoing = "Laufend",
+    notifKindSilent = "Lautlos"
 )
 
 val italianStrings = AppStrings(
@@ -937,5 +991,23 @@ val italianStrings = AppStrings(
     postureHalfOpened = "Flex / Semiaperto",
     postureUnfolded = "Aperto (Interno)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Modalità Desktop"
+    desktopFullName = "Modalità Desktop",
+
+    tabNotifications = "Avvisi",
+    notificationsCenterTitle = "Notifiche del telefono",
+    notificationsEmpty = "Nessuna notifica attiva sul telefono",
+    notificationsSyncPaused = "Sincronizzazione notifiche in pausa nelle Impostazioni",
+    notificationsListenerMissingBanner = "Accesso alle notifiche non concesso in FoldLink Companion. Apri FoldLink Companion → Accesso alle notifiche per abilitarlo.",
+    notificationsOpenInWindow = "Apri",
+    notificationsDismiss = "Ignora",
+    notificationsReplyPlaceholder = "Scrivi una risposta...",
+    notificationsSendReply = "Invia",
+    notificationsRefresh = "Sincronizza",
+    switchSyncNotifications = "Sincronizza notifiche del telefono (Centro notifiche)",
+    switchSyncNotificationsShade = "Mostra le notifiche nell'area di sistema",
+    notifKindCall = "Chiamata",
+    notifKindMedia = "Media",
+    notifKindProgress = "Avanzamento",
+    notifKindOngoing = "In corso",
+    notifKindSilent = "Silenziosa"
 )

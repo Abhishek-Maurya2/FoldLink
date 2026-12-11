@@ -301,6 +301,11 @@ class DeviceAppRepository(private val context: Context) {
         return File(deviceIconDir(deviceSerial), "$safePkg.png")
     }
 
+    fun findCachedIconFile(deviceSerial: String, packageName: String): File? {
+        val f = iconFileFor(deviceSerial, packageName)
+        return if (f.exists() && f.length() > 0L) f else null
+    }
+
     private fun saveCatalogCache(deviceSerial: String, apps: List<RemoteAppInfo>) {
         val arr = JSONArray()
         apps.forEach { app ->

@@ -107,6 +107,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Independent, resizable desktop window hosting:
@@ -163,6 +164,9 @@ class CastWindowActivity : ComponentActivity() {
     private var secureCheckJob: Job? = null
     private var dexUnlockPollJob: Job? = null
     private var dexAodRestoreJob: Job? = null
+    private var notifOpenJob: Job? = null
+
+    private val pendingNotifKey = AtomicReference<String?>(null)
 
     private fun hostDensityDpi(): Int = resources.displayMetrics.densityDpi
 
@@ -207,6 +211,7 @@ class CastWindowActivity : ComponentActivity() {
         windowKey = intent.getStringExtra(EXTRA_WINDOW_KEY)?.takeIf { it.isNotBlank() }
             ?: packageNameArg
             ?: "mode:${currentMode.id}"
+        pendingNotifKey.set(intent.getStringExtra(EXTRA_PENDING_NOTIF_KEY)?.takeIf { it.isNotBlank() })
         selectedDexPreset = controller.state.value.settings.desktopPreset
 
         controller.registerWindow(windowKey, this)
@@ -735,6 +740,9 @@ class CastWindowActivity : ComponentActivity() {
                         }
                     }
                 },
+                onVirtualDisplayReady = { vdId ->
+                    flushPendingNotificationOpenIfReady(vdId)
+                },
                 onRemoteClipboard = { text ->
                     controller.clipboardSyncManager.onRemoteClipboardReceived(text)
                 },
@@ -776,6 +784,7 @@ class CastWindowActivity : ComponentActivity() {
                 lastSyncedViewportW = viewportW
                 lastSyncedViewportH = viewportH
                 isLoading = false
+                schedulePendingNotificationOpenCheck(newSession)
 
                 secureCheckJob = lifecycleScope.launch {
                     delay(4500)
@@ -883,6 +892,7 @@ class CastWindowActivity : ComponentActivity() {
         secureCheckJob?.cancel()
         dexUnlockPollJob?.cancel()
         dexAodRestoreJob?.cancel()
+        notifOpenJob?.cancel()
         controller.unregisterWindow(windowKey, this)
         val s = session
         session = null
@@ -897,6 +907,47 @@ class CastWindowActivity : ComponentActivity() {
         }
     }
 
+    fun enqueuePendingNotificationOpen(notifKey: String) {
+        if (notifKey.isBlank()) return
+        pendingNotifKey.set(notifKey)
+        val activeSession = session
+        if (activeSession != null) {
+            schedulePendingNotificationOpenCheck(activeSession)
+        }
+    }
+
+    private fun flushPendingNotificationOpenIfReady(vdId: Int) {
+        if (vdId <= 0) return
+        val key = pendingNotifKey.getAndSet(null) ?: return
+        notifOpenJob?.cancel()
+        controller.companionClient.sendNotifOpen(key, vdId)
+    }
+
+    private fun schedulePendingNotificationOpenCheck(activeSession: ScrcpySession) {
+        if (pendingNotifKey.get() == null) return
+        if (currentMode == DisplayMode.NATIVE_MIRROR) {
+            val key = pendingNotifKey.getAndSet(null) ?: return
+            controller.companionClient.sendNotifOpen(key, selectedMirrorDisplayId)
+            return
+        }
+        val immediateId = activeSession.virtualDisplayId
+        if (immediateId > 0) {
+            flushPendingNotificationOpenIfReady(immediateId)
+            return
+        }
+        notifOpenJob?.cancel()
+        notifOpenJob = lifecycleScope.launch {
+            val resolvedId = withContext(Dispatchers.IO) {
+                activeSession.resolveVirtualDisplayIdSync()
+            }
+            val stillPending = pendingNotifKey.getAndSet(null) ?: return@launch
+            controller.companionClient.sendNotifOpen(
+                key = stillPending,
+                displayId = resolvedId.takeIf { it > 0 }
+            )
+        }
+    }
+
     companion object {
         private const val TAG = "CastWindowActivity"
         const val EXTRA_WINDOW_KEY = "extra_window_key"
@@ -904,6 +955,7 @@ class CastWindowActivity : ComponentActivity() {
         const val EXTRA_MODE_ID = "extra_mode_id"
         const val EXTRA_PACKAGE_NAME = "extra_package_name"
         const val EXTRA_ICON_PATH = "extra_icon_path"
+        const val EXTRA_PENDING_NOTIF_KEY = "extra_pending_notif_key"
     }
 }
 

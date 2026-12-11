@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -116,6 +117,7 @@ import com.foldlink.app.clipboard.ClipboardDirection
 import com.foldlink.app.clipboard.ClipboardStatusKind
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.PhoneCallState
+import com.foldlink.app.companion.PhoneNotification
 import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DisplayMode
 import com.foldlink.app.device.FoldPosture
@@ -126,6 +128,7 @@ import com.foldlink.app.device.VideoCodecPreference
 import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
+import com.foldlink.app.ui.components.NotificationCenterPanel
 import com.foldlink.app.ui.theme.FoldLinkColors
 import com.foldlink.app.util.DiagnosticLogBuffer
 import com.foldlink.app.viewmodel.ConnectionStatus
@@ -138,6 +141,7 @@ private val KoFiAccent = Color(0xFFFF5E5B)
 private enum class DrawerOverlayPanel {
     NONE,
     OPTIONS_MENU,
+    NOTIFICATIONS,
     CLIPBOARD,
     SETTINGS,
     DEVICES
@@ -186,6 +190,11 @@ fun AppCastLauncherScreen(
     onAnswerCall: () -> Unit,
     onEndCall: () -> Unit,
     onToggleCallSpeaker: () -> Unit,
+    loadNotifAppIconBitmap: (String) -> Bitmap? = { null },
+    onOpenNotification: (PhoneNotification) -> Unit = {},
+    onSendNotifAction: (key: String, actionIndex: Int, replyText: String?) -> Unit = { _, _, _ -> },
+    onDismissNotification: (key: String) -> Unit = {},
+    onRefreshNotifications: () -> Unit = {},
     onCopyDiagnostics: () -> String,
     onUpdateSettings: ((StreamSettings) -> StreamSettings) -> Unit,
     onClearBanners: () -> Unit
@@ -461,6 +470,60 @@ fun AppCastLauncherScreen(
                 }
             }
 
+            // Notifications Bell with live badge count
+            val notifCount = state.phoneNotifications.size
+            val showNotifWarn = state.companionConnected && !state.notifAccessState.listenerGranted
+            Box(
+                modifier = Modifier.size(40.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) FoldLinkColors.PrimaryCyan.copy(alpha = 0.25f)
+                            else FoldLinkColors.SearchPillBg
+                        )
+                        .clickable {
+                            activeOverlay = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
+                                DrawerOverlayPanel.NONE
+                            } else {
+                                DrawerOverlayPanel.NOTIFICATIONS
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Notifications,
+                        contentDescription = s.notificationsCenterTitle,
+                        tint = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
+                            FoldLinkColors.PrimaryCyan
+                        } else {
+                            FoldLinkColors.TextPrimary
+                        },
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                if (notifCount > 0 || showNotifWarn) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (notifCount > 0) FoldLinkColors.PrimaryCyan else FoldLinkColors.FoldGold,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 2.dp, end = 1.dp)
+                    ) {
+                        Text(
+                            text = if (notifCount > 99) "99+" else if (notifCount > 0) notifCount.toString() else "!",
+                            color = Color(0xFF062E6F),
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
+                        )
+                    }
+                }
+            }
+
             // Settings gear
             Box(
                 modifier = Modifier
@@ -542,145 +605,162 @@ fun AppCastLauncherScreen(
             )
         }
 
-        // ---- MAIN APPS DRAWER ----
-        if (activeOverlay == DrawerOverlayPanel.NONE || activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppDrawerFilter.entries.forEach { f ->
-                    val filterLabel = when (f) {
-                        AppDrawerFilter.ALL -> s.filterAll
-                        AppDrawerFilter.FAVORITES -> s.filterFavorites
-                        AppDrawerFilter.RECENTS -> s.filterRecents
-                    }
-                    FilterChip(
-                        selected = drawerFilter == f,
-                        onClick = { drawerFilter = f },
-                        label = { Text(filterLabel, fontSize = 11.5.sp) },
-                        modifier = Modifier.height(30.dp)
-                    )
-                }
-            }
-
-            val filteredApps = remember(
-                state.installedApps,
-                state.recentPackages,
-                searchQuery,
-                showSystemApps,
-                drawerFilter,
-                state.settings.excludeSensitiveApps
-            ) {
-                val q = searchQuery.trim()
-                val base = state.installedApps.filter { app ->
-                    val excludedSensitive = state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(app.packageName)
-                    val matchesSys = showSystemApps || !app.isSystem || app.isPinned
-                    val matchesQ = q.isEmpty() ||
-                        app.name.contains(q, ignoreCase = true) ||
-                        app.packageName.contains(q, ignoreCase = true)
-                    !excludedSensitive && matchesSys && matchesQ
-                }
-                when (drawerFilter) {
-                    AppDrawerFilter.ALL -> base
-                    AppDrawerFilter.FAVORITES -> base.filter { it.isPinned }
-                    AppDrawerFilter.RECENTS -> {
-                        val map = base.associateBy { it.packageName }
-                        state.recentPackages.mapNotNull { map[it] }
-                    }
-                }
-            }
-
-            val recentStripApps = remember(state.installedApps, state.recentPackages, state.settings.excludeSensitiveApps) {
-                val map = state.installedApps.associateBy { it.packageName }
-                state.recentPackages
-                    .filterNot { state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(it) }
-                    .mapNotNull { map[it] }
-                    .take(6)
-            }
-
-            if (drawerFilter == AppDrawerFilter.ALL && searchQuery.isBlank() && recentStripApps.isNotEmpty()) {
-                Column(
+        // ---- MAIN APPS DRAWER OR NOTIFICATIONS TAB ----
+        if (activeOverlay == DrawerOverlayPanel.NONE ||
+            activeOverlay == DrawerOverlayPanel.OPTIONS_MENU ||
+            activeOverlay == DrawerOverlayPanel.NOTIFICATIONS
+        ) {
+            if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
+                NotificationCenterPanel(
+                    state = state,
+                    loadNotifAppIconBitmap = loadNotifAppIconBitmap,
+                    onOpenNotification = onOpenNotification,
+                    onSendAction = onSendNotifAction,
+                    onDismissNotification = onDismissNotification,
+                    onRefreshNotifications = onRefreshNotifications,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = s.recentsHeader,
-                        color = FoldLinkColors.TextSecondary,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        recentStripApps.forEach { app ->
-                            RecentChipTile(
-                                app = app,
-                                loadIconBitmap = loadIconBitmap,
-                                onClick = { onLaunchApp(app, null) }
-                            )
+                    AppDrawerFilter.entries.forEach { f ->
+                        val filterLabel = when (f) {
+                            AppDrawerFilter.ALL -> s.filterAll
+                            AppDrawerFilter.FAVORITES -> s.filterFavorites
+                            AppDrawerFilter.RECENTS -> s.filterRecents
+                        }
+                        FilterChip(
+                            selected = drawerFilter == f,
+                            onClick = { drawerFilter = f },
+                            label = { Text(filterLabel, fontSize = 11.5.sp) },
+                            modifier = Modifier.height(30.dp)
+                        )
+                    }
+                }
+
+                val filteredApps = remember(
+                    state.installedApps,
+                    state.recentPackages,
+                    searchQuery,
+                    showSystemApps,
+                    drawerFilter,
+                    state.settings.excludeSensitiveApps
+                ) {
+                    val q = searchQuery.trim()
+                    val base = state.installedApps.filter { app ->
+                        val excludedSensitive = state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(app.packageName)
+                        val matchesSys = showSystemApps || !app.isSystem || app.isPinned
+                        val matchesQ = q.isEmpty() ||
+                            app.name.contains(q, ignoreCase = true) ||
+                            app.packageName.contains(q, ignoreCase = true)
+                        !excludedSensitive && matchesSys && matchesQ
+                    }
+                    when (drawerFilter) {
+                        AppDrawerFilter.ALL -> base
+                        AppDrawerFilter.FAVORITES -> base.filter { it.isPinned }
+                        AppDrawerFilter.RECENTS -> {
+                            val map = base.associateBy { it.packageName }
+                            state.recentPackages.mapNotNull { map[it] }
                         }
                     }
                 }
-            }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                if (state.isLoadingApps && filteredApps.isEmpty()) {
+                val recentStripApps = remember(state.installedApps, state.recentPackages, state.settings.excludeSensitiveApps) {
+                    val map = state.installedApps.associateBy { it.packageName }
+                    state.recentPackages
+                        .filterNot { state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(it) }
+                        .mapNotNull { map[it] }
+                        .take(6)
+                }
+
+                if (drawerFilter == AppDrawerFilter.ALL && searchQuery.isBlank() && recentStripApps.isNotEmpty()) {
                     Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            color = FoldLinkColors.PrimaryCyan,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Text(
-                            s.loadingApps,
-                            color = FoldLinkColors.TextSecondary,
-                            fontSize = 13.sp
-                        )
-                    }
-                } else if (filteredApps.isEmpty()) {
-                    Text(
-                        text = when (drawerFilter) {
-                            AppDrawerFilter.FAVORITES -> s.emptyFavorites
-                            AppDrawerFilter.RECENTS -> s.emptyRecents
-                            AppDrawerFilter.ALL -> s.emptyApps
-                        },
-                        color = FoldLinkColors.TextSecondary,
-                        fontSize = 12.5.sp,
-                        textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp)
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxSize()
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            AppCastIconTile(
-                                app = app,
-                                isFoldable = profile.isFoldable,
-                                loadIconBitmap = loadIconBitmap,
-                                onOpenDefault = { onLaunchApp(app, null) },
-                                onOpenWithMode = { mode -> onLaunchApp(app, mode) },
-                                onToggleFavorite = { onToggleFavorite(app.packageName) },
-                                onPinShortcut = { onPinShortcut(app) }
+                        Text(
+                            text = s.recentsHeader,
+                            color = FoldLinkColors.TextSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            recentStripApps.forEach { app ->
+                                RecentChipTile(
+                                    app = app,
+                                    loadIconBitmap = loadIconBitmap,
+                                    onClick = { onLaunchApp(app, null) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (state.isLoadingApps && filteredApps.isEmpty()) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = FoldLinkColors.PrimaryCyan,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(30.dp)
                             )
+                            Text(
+                                s.loadingApps,
+                                color = FoldLinkColors.TextSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else if (filteredApps.isEmpty()) {
+                        Text(
+                            text = when (drawerFilter) {
+                                AppDrawerFilter.FAVORITES -> s.emptyFavorites
+                                AppDrawerFilter.RECENTS -> s.emptyRecents
+                                AppDrawerFilter.ALL -> s.emptyApps
+                            },
+                            color = FoldLinkColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp)
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                AppCastIconTile(
+                                    app = app,
+                                    isFoldable = profile.isFoldable,
+                                    loadIconBitmap = loadIconBitmap,
+                                    onOpenDefault = { onLaunchApp(app, null) },
+                                    onOpenWithMode = { mode -> onLaunchApp(app, mode) },
+                                    onToggleFavorite = { onToggleFavorite(app.packageName) },
+                                    onPinShortcut = { onPinShortcut(app) }
+                                )
+                            }
                         }
                     }
                 }
@@ -699,7 +779,7 @@ fun AppCastLauncherScreen(
                 onNext = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
             )
 
-            // ---- TRANSVERSAL BOTTOM BAR: Apps | Mirror | DeX/Desktop | Donate (Ko-fi) | Clipboard ----
+            // ---- TRANSVERSAL BOTTOM BAR: Apps | Alerts | Mirror | DeX/Desktop | Donate (Ko-fi) | Clipboard ----
             HorizontalDivider(color = FoldLinkColors.BorderSubtle.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
@@ -716,6 +796,24 @@ fun AppCastLauncherScreen(
                     selected = activeOverlay == DrawerOverlayPanel.NONE,
                     modifier = Modifier.weight(1f),
                     onClick = { activeOverlay = DrawerOverlayPanel.NONE }
+                )
+                BottomQuickPill(
+                    icon = Icons.Rounded.Notifications,
+                    label = if (state.phoneNotifications.isNotEmpty()) {
+                        "${s.tabNotifications} (${state.phoneNotifications.size})"
+                    } else {
+                        s.tabNotifications
+                    },
+                    accent = FoldLinkColors.PrimaryCyan,
+                    selected = activeOverlay == DrawerOverlayPanel.NOTIFICATIONS,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        activeOverlay = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
+                            DrawerOverlayPanel.NONE
+                        } else {
+                            DrawerOverlayPanel.NOTIFICATIONS
+                        }
+                    }
                 )
                 BottomQuickPill(
                     icon = Icons.Rounded.PhoneAndroid,
@@ -1580,6 +1678,14 @@ private fun CompactSettingsPanel(
         }
         SettingSwitch(s.switchCastAod, settings.castAodOnPhone) { v -> onUpdate { it.copy(castAodOnPhone = v) } }
         SettingSwitch(s.switchAudio, settings.audioEnabled) { v -> onUpdate { it.copy(audioEnabled = v) } }
+        SettingSwitch(s.switchSyncNotifications, settings.syncNotifications) { v ->
+            onUpdate { it.copy(syncNotifications = v) }
+        }
+        if (settings.syncNotifications) {
+            SettingSwitch(s.switchSyncNotificationsShade, settings.syncNotificationsToSystemShade) { v ->
+                onUpdate { it.copy(syncNotificationsToSystemShade = v) }
+            }
+        }
         SettingSwitch(s.switchHideSoftKb, settings.hidePhoneSoftKeyboard) { v -> onUpdate { it.copy(hidePhoneSoftKeyboard = v) } }
         SettingSwitch(s.switchExcludeSensitive, settings.excludeSensitiveApps) { v -> onUpdate { it.copy(excludeSensitiveApps = v) } }
         SettingSwitch(s.switchEmulateTouch, settings.emulateTouchForMouse) { v -> onUpdate { it.copy(emulateTouchForMouse = v) } }

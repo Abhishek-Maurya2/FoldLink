@@ -88,6 +88,8 @@ data class StreamSettings(
     val lowLatencyWifiMode: Boolean = true,
     val directLanTurbo: Boolean = true,
     val autoConnectKnownDevices: Boolean = true,
+    val syncNotifications: Boolean = true,
+    val syncNotificationsToSystemShade: Boolean = true,
     val languageCode: String = "auto"
 )
 

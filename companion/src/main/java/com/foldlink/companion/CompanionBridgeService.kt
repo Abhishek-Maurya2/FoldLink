@@ -37,6 +37,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -90,16 +91,77 @@ class CompanionBridgeService : Service() {
 
     private var wifiAdbAutoEnabler: WifiAdbAutoEnabler? = null
 
+    private val notifBridgeHost = object : FoldLinkNotificationListener.BridgeHost {
+        override fun onNotifPost(pkg: String, appName: String, postJson: JSONObject) {
+            if (clients.isEmpty()) return
+            val postLine = postJson.toString()
+            val peers = clients.filter { !it.isClosed() }
+            if (peers.isEmpty()) return
+
+            var appIconLine: String? = null
+            val needsIcon = peers.any { !it.hasKnownAppIcon(pkg) }
+            if (needsIcon) {
+                val iconB64 = renderPackageAppIconBase64(pkg)
+                if (iconB64.isNotEmpty()) {
+                    appIconLine = JSONObject().apply {
+                        put("type", "NOTIF_APP_ICON")
+                        put("pkg", pkg)
+                        put("appName", appName)
+                        put("iconB64", iconB64)
+                    }.toString()
+                }
+            }
+
+            for (peer in peers) {
+                if (peer.isClosed()) continue
+                if (peer.markAppIconKnownIfNeeded(pkg) && appIconLine != null) {
+                    peer.sendLine(appIconLine)
+                }
+                peer.sendLine(postLine)
+            }
+        }
+
+        override fun onNotifRemoved(key: String, pkg: String, reason: Int) {
+            broadcastJson(JSONObject().apply {
+                put("type", "NOTIF_REMOVED")
+                put("key", key)
+                put("pkg", pkg)
+                put("reason", reason)
+            })
+        }
+
+        override fun onNotifSyncStart() {
+            broadcastJson(JSONObject().apply {
+                put("type", "NOTIF_SYNC_START")
+            })
+        }
+
+        override fun onNotifSyncEnd(activeKeys: List<String>) {
+            val arr = JSONArray()
+            activeKeys.forEach { arr.put(it) }
+            broadcastJson(JSONObject().apply {
+                put("type", "NOTIF_SYNC_END")
+                put("activeKeys", arr)
+            })
+        }
+
+        override fun onNotifAccessStateChanged(listenerGranted: Boolean) {
+            broadcastNotifAccessState(listenerGranted)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         companionDeviceId = getOrCreateCompanionDeviceId()
         startForegroundWithChannel()
         startServer()
         startHandoffMonitor()
         registerCallStateMonitor()
         registerMdns()
+        FoldLinkNotificationListener.setBridgeHost(notifBridgeHost)
         wifiAdbAutoEnabler = WifiAdbAutoEnabler(applicationContext).also { it.start() }
     }
 
@@ -108,6 +170,9 @@ class CompanionBridgeService : Service() {
         startServer()
         registerCallStateMonitor()
         wifiAdbAutoEnabler?.ensureWirelessAdbEnabled()
+        if (clients.isNotEmpty()) {
+            broadcastNotifAccessState()
+        }
         return START_STICKY
     }
 
@@ -128,6 +193,10 @@ class CompanionBridgeService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        FoldLinkNotificationListener.setBridgeHost(null)
         running.set(false)
         dismissCastAod()
         clients.forEach { it.close() }
@@ -529,13 +598,66 @@ class CompanionBridgeService : Service() {
         clients.forEach { it.sendLine(line) }
     }
 
+    private fun buildNotifAccessStateJson(
+        listenerGranted: Boolean = FoldLinkNotificationListener.isAccessGranted(this)
+    ): JSONObject {
+        return JSONObject().apply {
+            put("type", "NOTIF_ACCESS_STATE")
+            put("listenerGranted", listenerGranted)
+            put("syncEnabled", FoldLinkNotificationListener.isLocalSyncEnabled(this@CompanionBridgeService))
+        }
+    }
+
+    private fun broadcastNotifAccessState(
+        listenerGranted: Boolean = FoldLinkNotificationListener.isAccessGranted(this)
+    ) {
+        if (clients.isEmpty()) return
+        broadcastJson(buildNotifAccessStateJson(listenerGranted))
+    }
+
+    private fun renderPackageAppIconBase64(pkg: String): String {
+        val bmp = Bitmap.createBitmap(ICON_SIZE, ICON_SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val pngOut = ByteArrayOutputStream(4096)
+        return try {
+            val drawable = packageManager.getApplicationIcon(pkg)
+            renderDrawableToBase64Png(drawable, bmp, canvas, pngOut)
+        } catch (_: Throwable) {
+            ""
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
     private inner class ClientPeer(private val socket: Socket) {
         private val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
         private val writeLock = Any()
+        private val knownAppIcons = java.util.Collections.synchronizedSet(HashSet<String>())
         @Volatile
         private var closed = false
 
         fun isClosed(): Boolean = closed || socket.isClosed
+
+        fun hasKnownAppIcon(pkg: String): Boolean = synchronized(knownAppIcons) {
+            knownAppIcons.contains(pkg)
+        }
+
+        fun markAppIconKnown(pkg: String) {
+            synchronized(knownAppIcons) {
+                knownAppIcons.add(pkg)
+            }
+        }
+
+        fun markAppIconsKnown(pkgs: Collection<String>) {
+            if (pkgs.isEmpty()) return
+            synchronized(knownAppIcons) {
+                knownAppIcons.addAll(pkgs)
+            }
+        }
+
+        fun markAppIconKnownIfNeeded(pkg: String): Boolean = synchronized(knownAppIcons) {
+            knownAppIcons.add(pkg)
+        }
 
         fun start() {
             Thread({
@@ -588,6 +710,7 @@ class CompanionBridgeService : Service() {
                         put("sdk", Build.VERSION.SDK_INT)
                         put("callAccess", hasCallControlPermissions())
                     }.toString())
+                    sendLine(buildNotifAccessStateJson().toString())
                 }
 
                 "GET_APPS" -> {
@@ -643,6 +766,90 @@ class CompanionBridgeService : Service() {
                 "HIDE_CAST_AOD" -> {
                     dismissCastAod()
                 }
+
+                "NOTIF_SYNC_CONFIG" -> {
+                    val enabled = req.optBoolean("enabled", true)
+                    val excludeSensitive = req.optBoolean("excludeSensitive", true)
+                    val cachedArr = req.optJSONArray("cachedIconPkgs")
+                    if (cachedArr != null) {
+                        val cached = ArrayList<String>(cachedArr.length())
+                        for (i in 0 until cachedArr.length()) {
+                            val p = cachedArr.optString(i).trim()
+                            if (p.isNotEmpty()) cached.add(p)
+                        }
+                        markAppIconsKnown(cached)
+                    }
+                    val blockedArr = req.optJSONArray("blockedPkgs")
+                    val blocked = if (blockedArr != null) {
+                        HashSet<String>(blockedArr.length()).apply {
+                            for (i in 0 until blockedArr.length()) {
+                                val p = blockedArr.optString(i).trim()
+                                if (p.isNotEmpty()) add(p)
+                            }
+                        }
+                    } else {
+                        emptySet()
+                    }
+                    FoldLinkNotificationListener.updateRemoteConfig(
+                        enabled = enabled,
+                        excludeSensitive = excludeSensitive,
+                        blockedPkgs = blocked
+                    )
+                    sendLine(buildNotifAccessStateJson().toString())
+                }
+
+                "NOTIF_SYNC_REQUEST" -> {
+                    sendLine(buildNotifAccessStateJson().toString())
+                    FoldLinkNotificationListener.requestActiveSync()
+                }
+
+                "NOTIF_ACTION" -> {
+                    val key = req.optString("key")
+                    val actionIndex = req.optInt("actionIndex", -1)
+                    val replyText = if (req.has("replyText") && !req.isNull("replyText")) {
+                        req.optString("replyText")
+                    } else {
+                        null
+                    }
+                    val (ok, err) = if (key.isBlank() || actionIndex < 0) {
+                        false to "Invalid action parameters"
+                    } else {
+                        FoldLinkNotificationListener.executeAction(key, actionIndex, replyText)
+                    }
+                    sendLine(JSONObject().apply {
+                        put("type", "NOTIF_ACTION_RESULT")
+                        put("key", key)
+                        put("ok", ok)
+                        if (!ok && !err.isNullOrBlank()) put("err", err)
+                    }.toString())
+                }
+
+                "NOTIF_DISMISS" -> {
+                    val key = req.optString("key")
+                    if (key.isNotBlank()) {
+                        FoldLinkNotificationListener.dismissNotification(key)
+                    }
+                }
+
+                "NOTIF_OPEN" -> {
+                    val key = req.optString("key")
+                    val displayId = if (req.has("displayId") && !req.isNull("displayId")) {
+                        req.optInt("displayId")
+                    } else {
+                        null
+                    }
+                    val (ok, err) = if (key.isBlank()) {
+                        false to "Missing notification key"
+                    } else {
+                        FoldLinkNotificationListener.openNotification(key, displayId)
+                    }
+                    sendLine(JSONObject().apply {
+                        put("type", "NOTIF_ACTION_RESULT")
+                        put("key", key)
+                        put("ok", ok)
+                        if (!ok && !err.isNullOrBlank()) put("err", err)
+                    }.toString())
+                }
             }
         }
 
@@ -687,6 +894,7 @@ class CompanionBridgeService : Service() {
                     ""
                 }
 
+                peer.markAppIconKnown(pkg)
                 peer.sendLine(JSONObject().apply {
                     put("type", "APP")
                     put("pkg", pkg)
@@ -746,8 +954,19 @@ class CompanionBridgeService : Service() {
             val dismissNonce: Int = 0
         )
 
+        @Volatile
+        private var activeInstance: CompanionBridgeService? = null
+
         private val _serviceRunning = MutableStateFlow(false)
         val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+
+        fun notifyNotifSyncChanged(context: Context) {
+            val inst = activeInstance ?: return
+            inst.broadcastNotifAccessState()
+            if (inst.clients.isNotEmpty()) {
+                FoldLinkNotificationListener.requestActiveSync()
+            }
+        }
 
         private val _connectedClientsCount = MutableStateFlow(0)
         val connectedClientsCount: StateFlow<Int> = _connectedClientsCount.asStateFlow()

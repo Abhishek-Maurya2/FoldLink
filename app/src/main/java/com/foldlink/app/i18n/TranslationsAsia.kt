@@ -232,7 +232,25 @@ val chineseStrings = AppStrings(
     postureHalfOpened = "悬停 / 半展开",
     postureUnfolded = "展开（内屏）",
     dexFullName = "Samsung DeX",
-    desktopFullName = "桌面模式"
+    desktopFullName = "桌面模式",
+
+    tabNotifications = "通知",
+    notificationsCenterTitle = "手机通知",
+    notificationsEmpty = "手机当前没有活跃通知",
+    notificationsSyncPaused = "通知同步已在设置中暂停",
+    notificationsListenerMissingBanner = "手机端 FoldLink Companion 尚未授予通知读取权限。请打开 FoldLink Companion → 通知访问权限进行开启。",
+    notificationsOpenInWindow = "打开",
+    notificationsDismiss = "清除",
+    notificationsReplyPlaceholder = "输入回复...",
+    notificationsSendReply = "发送",
+    notificationsRefresh = "同步",
+    switchSyncNotifications = "同步手机通知（通知中心）",
+    switchSyncNotificationsShade = "同步显示到系统通知栏",
+    notifKindCall = "通话",
+    notifKindMedia = "媒体",
+    notifKindProgress = "进度",
+    notifKindOngoing = "进行中",
+    notifKindSilent = "静音"
 )
 
 val japaneseStrings = AppStrings(
@@ -467,7 +485,25 @@ val japaneseStrings = AppStrings(
     postureHalfOpened = "フレックス / 半開き",
     postureUnfolded = "展開（メイン）",
     dexFullName = "Samsung DeX",
-    desktopFullName = "デスクトップモード"
+    desktopFullName = "デスクトップモード",
+
+    tabNotifications = "通知",
+    notificationsCenterTitle = "スマホの通知",
+    notificationsEmpty = "スマホにアクティブな通知はありません",
+    notificationsSyncPaused = "設定で通知同期が一時停止されています",
+    notificationsListenerMissingBanner = "スマホの FoldLink Companion で通知アクセスが許可されていません。FoldLink Companion → 通知アクセス を開いて有効にしてください。",
+    notificationsOpenInWindow = "開く",
+    notificationsDismiss = "消去",
+    notificationsReplyPlaceholder = "返信を入力...",
+    notificationsSendReply = "送信",
+    notificationsRefresh = "同期",
+    switchSyncNotifications = "スマホの通知を同期（通知センター）",
+    switchSyncNotificationsShade = "システム通知シェードにもミラーリング",
+    notifKindCall = "通話",
+    notifKindMedia = "メディア",
+    notifKindProgress = "進行状況",
+    notifKindOngoing = "進行中",
+    notifKindSilent = "サイレント"
 )
 
 val koreanStrings = AppStrings(
@@ -702,7 +738,25 @@ val koreanStrings = AppStrings(
     postureHalfOpened = "플렉스 / 반열림",
     postureUnfolded = "펼침 (메인)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "데스크톱 모드"
+    desktopFullName = "데스크톱 모드",
+
+    tabNotifications = "알림",
+    notificationsCenterTitle = "휴대폰 알림",
+    notificationsEmpty = "휴대폰에 활성 알림이 없습니다",
+    notificationsSyncPaused = "설정에서 알림 동기화가 일시 중지되었습니다",
+    notificationsListenerMissingBanner = "휴대폰의 FoldLink Companion에 알림 접근 권한이 없습니다. FoldLink Companion → 알림 접근에서 활성화하세요.",
+    notificationsOpenInWindow = "열기",
+    notificationsDismiss = "지우기",
+    notificationsReplyPlaceholder = "답장 입력...",
+    notificationsSendReply = "보내기",
+    notificationsRefresh = "동기화",
+    switchSyncNotifications = "휴대폰 알림 동기화 (알림 센터)",
+    switchSyncNotificationsShade = "시스템 알림창에도 미러링",
+    notifKindCall = "통화",
+    notifKindMedia = "미디어",
+    notifKindProgress = "진행률",
+    notifKindOngoing = "진행 중",
+    notifKindSilent = "무음"
 )
 
 val arabicStrings = AppStrings(
@@ -937,7 +991,25 @@ val arabicStrings = AppStrings(
     postureHalfOpened = "مرن / نصف مفتوح",
     postureUnfolded = "مفتوح (داخلي)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "وضع سطح المكتب"
+    desktopFullName = "وضع سطح المكتب",
+
+    tabNotifications = "التنبيهات",
+    notificationsCenterTitle = "إشعارات الهاتف",
+    notificationsEmpty = "لا توجد إشعارات نشطة على هاتفك",
+    notificationsSyncPaused = "مزامنة الإشعارات متوقفة مؤقتاً في الإعدادات",
+    notificationsListenerMissingBanner = "لم يتم منح إذن الوصول إلى الإشعارات في FoldLink Companion على هاتفك. افتح FoldLink Companion → الوصول إلى الإشعارات لتفعيله.",
+    notificationsOpenInWindow = "فتح",
+    notificationsDismiss = "تجاهل",
+    notificationsReplyPlaceholder = "اكتب رداً...",
+    notificationsSendReply = "إرسال",
+    notificationsRefresh = "مزامنة",
+    switchSyncNotifications = "مزامنة إشعارات الهاتف (مركز الإشعارات)",
+    switchSyncNotificationsShade = "عكس الإشعارات في شريط إشعارات النظام",
+    notifKindCall = "مكالمة",
+    notifKindMedia = "وسائط",
+    notifKindProgress = "تقدم",
+    notifKindOngoing = "جارٍ",
+    notifKindSilent = "صامت"
 )
 
 val hindiStrings = AppStrings(
@@ -1172,5 +1244,23 @@ val hindiStrings = AppStrings(
     postureHalfOpened = "फ़्लेक्स / आधा खुला",
     postureUnfolded = "खुला (आंतरिक)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "डेस्कटॉप मोड"
+    desktopFullName = "डेस्कटॉप मोड",
+
+    tabNotifications = "अलर्ट",
+    notificationsCenterTitle = "फ़ोन सूचनाएँ",
+    notificationsEmpty = "आपके फ़ोन पर कोई सक्रिय सूचना नहीं है",
+    notificationsSyncPaused = "सेटिंग्स में सूचना सिंक रोका गया है",
+    notificationsListenerMissingBanner = "आपके फ़ोन पर FoldLink Companion में सूचना एक्सेस की अनुमति नहीं है। इसे सक्षम करने के लिए FoldLink Companion → सूचना एक्सेस खोलें।",
+    notificationsOpenInWindow = "खोलें",
+    notificationsDismiss = "ख़ारिज करें",
+    notificationsReplyPlaceholder = "उत्तर लिखें...",
+    notificationsSendReply = "भेजें",
+    notificationsRefresh = "सिंक",
+    switchSyncNotifications = "फ़ोन सूचनाएँ सिंक करें (सूचना केंद्र)",
+    switchSyncNotificationsShade = "सिस्टम सूचना पैनल में भी दिखाएँ",
+    notifKindCall = "कॉल",
+    notifKindMedia = "मीडिया",
+    notifKindProgress = "प्रगति",
+    notifKindOngoing = "जारी",
+    notifKindSilent = "साइलेंट"
 )

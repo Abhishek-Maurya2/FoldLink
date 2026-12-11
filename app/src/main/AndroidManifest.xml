@@ -77,6 +77,19 @@
                 android:minHeight="420dp" />
         </activity>
 
+        <activity
+            android:name=".notifications.NotificationTapActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <receiver
+            android:name=".notifications.NotificationActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <service
             android:name=".HostKeepAliveService"
             android:exported="false"

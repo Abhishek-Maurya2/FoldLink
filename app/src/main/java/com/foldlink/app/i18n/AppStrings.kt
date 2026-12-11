@@ -252,7 +252,26 @@ data class AppStrings(
     val postureHalfOpened: String,
     val postureUnfolded: String,
     val dexFullName: String,
-    val desktopFullName: String
+    val desktopFullName: String,
+
+    // Phone Notification Sync & Notification Center
+    val tabNotifications: String = "Alerts",
+    val notificationsCenterTitle: String = "Phone Notifications",
+    val notificationsEmpty: String = "No active notifications on your phone",
+    val notificationsSyncPaused: String = "Notification sync is paused in Settings",
+    val notificationsListenerMissingBanner: String = "Notification access is not granted in FoldLink Companion on your phone. Open FoldLink Companion → Notification Access to enable it.",
+    val notificationsOpenInWindow: String = "Open",
+    val notificationsDismiss: String = "Dismiss",
+    val notificationsReplyPlaceholder: String = "Write a reply...",
+    val notificationsSendReply: String = "Send",
+    val notificationsRefresh: String = "Sync",
+    val switchSyncNotifications: String = "Sync phone notifications (Notification Center)",
+    val switchSyncNotificationsShade: String = "Mirror notifications to system notification shade",
+    val notifKindCall: String = "Call",
+    val notifKindMedia: String = "Media",
+    val notifKindProgress: String = "Progress",
+    val notifKindOngoing: String = "Ongoing",
+    val notifKindSilent: String = "Silent"
 ) {
     fun postureLabel(posture: FoldPosture): String = when (posture) {
         FoldPosture.UNKNOWN -> postureUnknown
@@ -566,7 +585,25 @@ val englishStrings = AppStrings(
     postureHalfOpened = "Flex / Half-open",
     postureUnfolded = "Unfolded (Inner)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Desktop Mode"
+    desktopFullName = "Desktop Mode",
+
+    tabNotifications = "Alerts",
+    notificationsCenterTitle = "Phone Notifications",
+    notificationsEmpty = "No active notifications on your phone",
+    notificationsSyncPaused = "Notification sync is paused in Settings",
+    notificationsListenerMissingBanner = "Notification access is not granted in FoldLink Companion on your phone. Open FoldLink Companion → Notification Access to enable it.",
+    notificationsOpenInWindow = "Open",
+    notificationsDismiss = "Dismiss",
+    notificationsReplyPlaceholder = "Write a reply...",
+    notificationsSendReply = "Send",
+    notificationsRefresh = "Sync",
+    switchSyncNotifications = "Sync phone notifications (Notification Center)",
+    switchSyncNotificationsShade = "Mirror notifications to system notification shade",
+    notifKindCall = "Call",
+    notifKindMedia = "Media",
+    notifKindProgress = "Progress",
+    notifKindOngoing = "Ongoing",
+    notifKindSilent = "Silent"
 )
 
 val spanishStrings = AppStrings(
@@ -803,5 +840,23 @@ val spanishStrings = AppStrings(
     postureHalfOpened = "Flex / Semiabierto",
     postureUnfolded = "Desplegado (Interna)",
     dexFullName = "Samsung DeX",
-    desktopFullName = "Modo Escritorio"
+    desktopFullName = "Modo Escritorio",
+
+    tabNotifications = "Alertas",
+    notificationsCenterTitle = "Notificaciones del móvil",
+    notificationsEmpty = "No hay notificaciones activas en tu móvil",
+    notificationsSyncPaused = "La sincronización de notificaciones está pausada en Ajustes",
+    notificationsListenerMissingBanner = "El acceso a notificaciones no está concedido en FoldLink Companion en tu móvil. Abre FoldLink Companion → Acceso a notificaciones para activarlo.",
+    notificationsOpenInWindow = "Abrir",
+    notificationsDismiss = "Descartar",
+    notificationsReplyPlaceholder = "Escribe una respuesta...",
+    notificationsSendReply = "Enviar",
+    notificationsRefresh = "Sincronizar",
+    switchSyncNotifications = "Sincronizar notificaciones del móvil (Centro de notificaciones)",
+    switchSyncNotificationsShade = "Mostrar notificaciones en el panel del sistema",
+    notifKindCall = "Llamada",
+    notifKindMedia = "Multimedia",
+    notifKindProgress = "Progreso",
+    notifKindOngoing = "En curso",
+    notifKindSilent = "Silenciosa"
 )

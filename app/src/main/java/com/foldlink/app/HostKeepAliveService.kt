@@ -117,6 +117,7 @@ class HostKeepAliveService : Service() {
             .setContentText("Ready for background auto-connect")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pi)
+            .setGroup(HOST_SERVICE_GROUP)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -154,6 +155,7 @@ class HostKeepAliveService : Service() {
     companion object {
         private const val TAG = "HostKeepAliveService"
         private const val CHANNEL_ID = "foldlink_host_keepalive"
+        private const val HOST_SERVICE_GROUP = "fl_host_service"
         private const val NOTIF_ID = 201
     }
 }

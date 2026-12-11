@@ -2,6 +2,7 @@ package com.foldlink.companion
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,12 +31,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,6 +92,10 @@ class CompanionMainActivity : ComponentActivity() {
                 val clients by CompanionBridgeService.connectedClientsCount.collectAsState()
                 val callGranted = remember(tick) { isCallControlGranted() }
                 val usageGranted = remember(tick) { isUsageAccessEnabled() }
+                val notifGranted = remember(tick) { FoldLinkNotificationListener.isAccessGranted(this) }
+                var notifSyncEnabled by remember(tick) {
+                    mutableStateOf(FoldLinkNotificationListener.isLocalSyncEnabled(this))
+                }
                 val ip = remember(tick) { getLocalIpv4(s.wifiNotDetected) }
 
                 androidx.compose.runtime.CompositionLocalProvider(
@@ -103,6 +110,8 @@ class CompanionMainActivity : ComponentActivity() {
                         connectedClients = clients,
                         callGranted = callGranted,
                         usageGranted = usageGranted,
+                        notifGranted = notifGranted,
+                        notifSyncEnabled = notifSyncEnabled,
                         onStartStop = {
                             if (running) {
                                 userStoppedService = true
@@ -123,6 +132,14 @@ class CompanionMainActivity : ComponentActivity() {
                         },
                         onOpenUsageSettings = {
                             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                        },
+                        onOpenNotifListenerSettings = {
+                            openNotificationListenerSettings()
+                        },
+                        onToggleNotifSync = { enabled ->
+                            notifSyncEnabled = enabled
+                            FoldLinkNotificationListener.setLocalSyncEnabled(this, enabled)
+                            CompanionBridgeService.notifyNotifSyncChanged(this)
                         },
                         onOpenDevOptions = {
                             try {
@@ -196,6 +213,27 @@ class CompanionMainActivity : ComponentActivity() {
         }
     }
 
+    private fun openNotificationListenerSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val detailIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
+                    putExtra(
+                        Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        ComponentName(this@CompanionMainActivity, FoldLinkNotificationListener::class.java)
+                            .flattenToString()
+                    )
+                }
+                startActivity(detailIntent)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        } catch (_: Exception) {
+        }
+    }
+
     private fun isCallControlGranted(): Boolean {
         val read = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         val answer = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
@@ -254,9 +292,13 @@ private fun CompanionUi(
     connectedClients: Int,
     callGranted: Boolean,
     usageGranted: Boolean,
+    notifGranted: Boolean,
+    notifSyncEnabled: Boolean,
     onStartStop: () -> Unit,
     onRequestCallPermissions: () -> Unit,
     onOpenUsageSettings: () -> Unit,
+    onOpenNotifListenerSettings: () -> Unit,
+    onToggleNotifSync: (Boolean) -> Unit,
     onOpenDevOptions: () -> Unit,
     onPreviewAod: () -> Unit
 ) {
@@ -315,6 +357,17 @@ private fun CompanionUi(
             onClick = onOpenUsageSettings
         )
 
+        NotificationSyncCard(
+            title = strings.notifPermTitle,
+            subtitle = strings.notifPermSubtitle,
+            granted = notifGranted,
+            actionLabel = if (notifGranted) strings.enabledOk else strings.enableNotifAccess,
+            syncEnabled = notifSyncEnabled,
+            toggleLabel = strings.notifSyncToggleLabel,
+            onOpenSettings = onOpenNotifListenerSettings,
+            onToggleSync = onToggleNotifSync
+        )
+
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = Color(0xFF1C2029),
@@ -362,6 +415,49 @@ private fun PermissionCard(
             Text(subtitle, color = Color(0xFF9AA0A6), fontSize = 12.sp)
             OutlinedButton(onClick = onClick) {
                 Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationSyncCard(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    actionLabel: String,
+    syncEnabled: Boolean,
+    toggleLabel: String,
+    onOpenSettings: () -> Unit,
+    onToggleSync: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF1C2029),
+        border = BorderStroke(1.dp, if (granted) Color(0xFF34D399).copy(alpha = 0.5f) else Color(0xFF343B4B)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, color = Color(0xFFE8EAED), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(subtitle, color = Color(0xFF9AA0A6), fontSize = 12.sp)
+            OutlinedButton(onClick = onOpenSettings) {
+                Text(actionLabel)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = toggleLabel,
+                    color = Color(0xFFE8EAED),
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
+                Switch(
+                    checked = syncEnabled,
+                    onCheckedChange = onToggleSync
+                )
             }
         }
     }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -16,6 +17,7 @@ import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class PhoneCallState {
@@ -37,6 +39,109 @@ data class CompanionAppEntry(
     val iconBase64: String
 )
 
+enum class PhoneNotifKind {
+    NORMAL,
+    SILENT,
+    MEDIA,
+    CALL,
+    PROGRESS,
+    PINNED,
+    SUMMARY
+}
+
+data class NotifMessageEntry(
+    val sender: String,
+    val text: String,
+    val timeMs: Long
+)
+
+data class NotifProgress(
+    val value: Int,
+    val max: Int,
+    val indeterminate: Boolean
+)
+
+data class NotifRemoteInput(
+    val resultKey: String,
+    val label: String,
+    val choices: List<String> = emptyList()
+)
+
+data class NotifAction(
+    val index: Int,
+    val title: String,
+    val iconB64: String? = null,
+    val semanticAction: Int = 0,
+    val showsUi: Boolean = false,
+    val remoteInput: NotifRemoteInput? = null
+)
+
+data class PhoneNotification(
+    val key: String,
+    val pkg: String,
+    val appName: String,
+    val groupKey: String = "",
+    val sortKey: String? = null,
+    val kind: PhoneNotifKind = PhoneNotifKind.NORMAL,
+    val isSilent: Boolean = false,
+    val isOngoing: Boolean = false,
+    val isCellularCall: Boolean = false,
+    val isGroupSummary: Boolean = false,
+    val isSyncSnapshot: Boolean = false,
+    val whenMs: Long = 0L,
+    val showWhen: Boolean = true,
+    val chronometer: Boolean = false,
+    val accentColor: Int = 0,
+    val visibility: Int = 0,
+    val title: String = "",
+    val text: String = "",
+    val bigText: String? = null,
+    val subText: String? = null,
+    val summaryText: String? = null,
+    val inboxLines: List<String> = emptyList(),
+    val conversationTitle: String? = null,
+    val isGroupConv: Boolean = false,
+    val messages: List<NotifMessageEntry> = emptyList(),
+    val progress: NotifProgress? = null,
+    val smallIconB64: String? = null,
+    val largeIconB64: String? = null,
+    val bigPicB64: String? = null,
+    val actions: List<NotifAction> = emptyList()
+)
+
+data class NotifAppIcon(
+    val pkg: String,
+    val appName: String,
+    val iconB64: String
+)
+
+data class NotifRemoved(
+    val key: String,
+    val pkg: String,
+    val reason: Int
+)
+
+data class NotifActionResult(
+    val key: String,
+    val ok: Boolean,
+    val error: String? = null
+)
+
+data class NotifAccessState(
+    val listenerGranted: Boolean = false,
+    val syncEnabled: Boolean = true
+)
+
+sealed class CompanionNotifEvent {
+    data class AppIcon(val icon: NotifAppIcon) : CompanionNotifEvent()
+    data object SyncStart : CompanionNotifEvent()
+    data class Post(val notification: PhoneNotification) : CompanionNotifEvent()
+    data class Removed(val removed: NotifRemoved) : CompanionNotifEvent()
+    data class SyncEnd(val activeKeys: List<String>) : CompanionNotifEvent()
+    data class ActionResult(val result: NotifActionResult) : CompanionNotifEvent()
+    data class AccessState(val state: NotifAccessState) : CompanionNotifEvent()
+}
+
 sealed class CompanionMessage {
     data class Pong(
         val model: String,
@@ -49,17 +154,31 @@ sealed class CompanionMessage {
     data class CallStateUpdate(val status: CallStatus) : CompanionMessage()
     data class CallActionResult(val action: String, val ok: Boolean) : CompanionMessage()
     data class ForegroundApp(val packageName: String) : CompanionMessage()
+
+    data class NotifAppIconMsg(val icon: NotifAppIcon) : CompanionMessage()
+    data object NotifSyncStart : CompanionMessage()
+    data class NotifPost(val notification: PhoneNotification) : CompanionMessage()
+    data class NotifRemovedMsg(val removed: NotifRemoved) : CompanionMessage()
+    data class NotifSyncEnd(val activeKeys: List<String>) : CompanionMessage()
+    data class NotifActionResultMsg(val result: NotifActionResult) : CompanionMessage()
+    data class NotifAccessStateMsg(val state: NotifAccessState) : CompanionMessage()
 }
 
 /**
  * LAN TCP client on Googlebook OS connecting to FoldLink Companion (:companion) running on the
  * Galaxy Z Fold 8 / Android phone (port 27185). Provides official PackageManager icons,
- * live call state + Answer/End/Speaker control, and foreground-app handoff events.
+ * live call state + Answer/End/Speaker control, foreground-app handoff events, and
+ * bidirectional Notification Sync.
  */
 class CompanionClient {
 
     private val running = AtomicBoolean(false)
     private val writeLock = Any()
+    private val txExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "FoldLink-CompanionTx").apply {
+            isDaemon = true
+        }
+    }
 
     @Volatile
     private var targetHost: String? = null
@@ -84,6 +203,9 @@ class CompanionClient {
     private val _remoteDeviceId = MutableStateFlow<String?>(null)
     val remoteDeviceId: StateFlow<String?> = _remoteDeviceId.asStateFlow()
 
+    private val _notifAccessState = MutableStateFlow(NotifAccessState())
+    val notifAccessState: StateFlow<NotifAccessState> = _notifAccessState.asStateFlow()
+
     private val _foregroundAppEvents = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 16,
@@ -97,6 +219,13 @@ class CompanionClient {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val appsCatalogEvents: SharedFlow<List<CompanionAppEntry>> = _appsCatalogEvents.asSharedFlow()
+
+    private val _notifEvents = MutableSharedFlow<CompanionNotifEvent>(
+        replay = 0,
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val notifEvents: SharedFlow<CompanionNotifEvent> = _notifEvents.asSharedFlow()
 
     fun connect(host: String, port: Int = DEFAULT_PORT) {
         val clean = host.trim()
@@ -163,6 +292,55 @@ class CompanionClient {
         })
     }
 
+    fun sendNotifSyncConfig(
+        enabled: Boolean,
+        excludeSensitive: Boolean,
+        cachedIconPkgs: Collection<String>
+    ) {
+        sendCommand(JSONObject().apply {
+            put("cmd", "NOTIF_SYNC_CONFIG")
+            put("enabled", enabled)
+            put("excludeSensitive", excludeSensitive)
+            put("cachedIconPkgs", JSONArray().apply {
+                cachedIconPkgs.forEach { put(it) }
+            })
+        })
+    }
+
+    fun sendNotifSyncRequest() {
+        sendCommand(JSONObject().apply {
+            put("cmd", "NOTIF_SYNC_REQUEST")
+        })
+    }
+
+    fun sendNotifAction(key: String, actionIndex: Int, replyText: String? = null) {
+        sendCommand(JSONObject().apply {
+            put("cmd", "NOTIF_ACTION")
+            put("key", key)
+            put("actionIndex", actionIndex)
+            if (replyText != null) {
+                put("replyText", replyText)
+            }
+        })
+    }
+
+    fun sendNotifDismiss(key: String) {
+        sendCommand(JSONObject().apply {
+            put("cmd", "NOTIF_DISMISS")
+            put("key", key)
+        })
+    }
+
+    fun sendNotifOpen(key: String, displayId: Int? = null) {
+        sendCommand(JSONObject().apply {
+            put("cmd", "NOTIF_OPEN")
+            put("key", key)
+            if (displayId != null && displayId >= 0) {
+                put("displayId", displayId)
+            }
+        })
+    }
+
     private fun runLoop(host: String, port: Int) {
         val pendingApps = mutableListOf<CompanionAppEntry>()
         while (running.get()) {
@@ -171,7 +349,9 @@ class CompanionClient {
                 sock.connect(InetSocketAddress(host, port), 3500)
                 sock.tcpNoDelay = true
                 socket = sock
-                writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8))
+                synchronized(writeLock) {
+                    writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8))
+                }
                 _isConnected.value = true
                 DiagnosticLogBuffer.i(TAG, "Companion conectado en $host:$port")
 
@@ -221,6 +401,35 @@ class CompanionClient {
                         is CompanionMessage.ForegroundApp -> {
                             _foregroundAppEvents.tryEmit(msg.packageName)
                         }
+
+                        is CompanionMessage.NotifAppIconMsg -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.AppIcon(msg.icon))
+                        }
+
+                        is CompanionMessage.NotifSyncStart -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.SyncStart)
+                        }
+
+                        is CompanionMessage.NotifPost -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.Post(msg.notification))
+                        }
+
+                        is CompanionMessage.NotifRemovedMsg -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.Removed(msg.removed))
+                        }
+
+                        is CompanionMessage.NotifSyncEnd -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.SyncEnd(msg.activeKeys))
+                        }
+
+                        is CompanionMessage.NotifActionResultMsg -> {
+                            _notifEvents.tryEmit(CompanionNotifEvent.ActionResult(msg.result))
+                        }
+
+                        is CompanionMessage.NotifAccessStateMsg -> {
+                            _notifAccessState.value = msg.state
+                            _notifEvents.tryEmit(CompanionNotifEvent.AccessState(msg.state))
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -243,7 +452,7 @@ class CompanionClient {
 
     private fun sendCommand(obj: JSONObject) {
         val line = obj.toString()
-        Thread({
+        txExecutor.execute {
             synchronized(writeLock) {
                 try {
                     val w = writer ?: return@synchronized
@@ -253,9 +462,6 @@ class CompanionClient {
                 } catch (_: Exception) {
                 }
             }
-        }, "FoldLink-CompanionTx").apply {
-            isDaemon = true
-            start()
         }
     }
 
@@ -282,11 +488,7 @@ class CompanionClient {
             }
             return when (obj.optString("type")) {
                 "PONG" -> {
-                    val did = if (!obj.has("did") || obj.isNull("did")) {
-                        null
-                    } else {
-                        obj.optString("did", "").trim().takeIf { it.isNotBlank() }
-                    }
+                    val did = obj.optNullableString("did")?.trim()?.takeIf { it.isNotBlank() }
                     CompanionMessage.Pong(
                         model = obj.optString("model", ""),
                         sdk = obj.optInt("sdk", 0),
@@ -337,8 +539,196 @@ class CompanionClient {
                     CompanionMessage.ForegroundApp(pkg)
                 }
 
+                "NOTIF_APP_ICON" -> {
+                    val pkg = obj.optString("pkg")
+                    val iconB64 = obj.optString("iconB64", "")
+                    if (pkg.isBlank()) return null
+                    CompanionMessage.NotifAppIconMsg(
+                        NotifAppIcon(
+                            pkg = pkg,
+                            appName = obj.optString("appName", pkg).ifBlank { pkg },
+                            iconB64 = iconB64
+                        )
+                    )
+                }
+
+                "NOTIF_SYNC_START" -> CompanionMessage.NotifSyncStart
+
+                "NOTIF_POST" -> parseNotifPost(obj)?.let { CompanionMessage.NotifPost(it) }
+
+                "NOTIF_REMOVED" -> {
+                    val key = obj.optString("key")
+                    if (key.isBlank()) return null
+                    CompanionMessage.NotifRemovedMsg(
+                        NotifRemoved(
+                            key = key,
+                            pkg = obj.optString("pkg", ""),
+                            reason = obj.optInt("reason", 0)
+                        )
+                    )
+                }
+
+                "NOTIF_SYNC_END" -> {
+                    val arr = obj.optJSONArray("activeKeys")
+                    val keys = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val k = arr.optString(i, "")
+                                if (k.isNotBlank()) add(k)
+                            }
+                        }
+                    }
+                    CompanionMessage.NotifSyncEnd(keys)
+                }
+
+                "NOTIF_ACTION_RESULT" -> {
+                    val key = obj.optString("key")
+                    if (key.isBlank()) return null
+                    CompanionMessage.NotifActionResultMsg(
+                        NotifActionResult(
+                            key = key,
+                            ok = obj.optBoolean("ok", false),
+                            error = obj.optNullableString("err")
+                        )
+                    )
+                }
+
+                "NOTIF_ACCESS_STATE" -> CompanionMessage.NotifAccessStateMsg(
+                    NotifAccessState(
+                        listenerGranted = obj.optBoolean("listenerGranted", false),
+                        syncEnabled = obj.optBoolean("syncEnabled", true)
+                    )
+                )
+
                 else -> null
             }
+        }
+
+        private fun parseNotifPost(obj: JSONObject): PhoneNotification? {
+            val key = obj.optString("key")
+            val pkg = obj.optString("pkg")
+            if (key.isBlank() || pkg.isBlank()) return null
+
+            val kindStr = obj.optString("kind", "NORMAL").uppercase()
+            val kind = PhoneNotifKind.entries.firstOrNull { it.name == kindStr } ?: PhoneNotifKind.NORMAL
+
+            val inboxLines = buildList {
+                val arr = obj.optJSONArray("inboxLines")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val line = arr.optString(i, "")
+                        if (line.isNotEmpty()) add(line)
+                    }
+                }
+            }
+
+            val messages = buildList {
+                val arr = obj.optJSONArray("messages")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        add(
+                            NotifMessageEntry(
+                                sender = m.optString("sender", ""),
+                                text = m.optString("text", ""),
+                                timeMs = m.optLong("timeMs", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+
+            val progressObj = obj.optJSONObject("progress")
+            val progress = if (progressObj != null) {
+                NotifProgress(
+                    value = progressObj.optInt("val", 0),
+                    max = progressObj.optInt("max", 0),
+                    indeterminate = progressObj.optBoolean("indeterminate", false)
+                )
+            } else {
+                null
+            }
+
+            val actions = buildList {
+                val arr = obj.optJSONArray("actions")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val a = arr.optJSONObject(i) ?: continue
+                        val riObj = a.optJSONObject("remoteInput")
+                        val remoteInput = if (riObj != null) {
+                            val choicesArr = riObj.optJSONArray("choices")
+                            val choices = buildList {
+                                if (choicesArr != null) {
+                                    for (j in 0 until choicesArr.length()) {
+                                        val c = choicesArr.optString(j, "")
+                                        if (c.isNotEmpty()) add(c)
+                                    }
+                                }
+                            }
+                            val resultKey = riObj.optString("resultKey", "")
+                            if (resultKey.isNotBlank()) {
+                                NotifRemoteInput(
+                                    resultKey = resultKey,
+                                    label = riObj.optString("label", ""),
+                                    choices = choices
+                                )
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        add(
+                            NotifAction(
+                                index = a.optInt("index", i),
+                                title = a.optString("title", ""),
+                                iconB64 = a.optNullableString("iconB64"),
+                                semanticAction = a.optInt("semanticAction", 0),
+                                showsUi = a.optBoolean("showsUi", false),
+                                remoteInput = remoteInput
+                            )
+                        )
+                    }
+                }
+            }
+
+            return PhoneNotification(
+                key = key,
+                pkg = pkg,
+                appName = obj.optString("appName", pkg).ifBlank { pkg },
+                groupKey = obj.optString("groupKey", ""),
+                sortKey = obj.optNullableString("sortKey"),
+                kind = kind,
+                isSilent = obj.optBoolean("isSilent", false),
+                isOngoing = obj.optBoolean("isOngoing", false),
+                isCellularCall = obj.optBoolean("isCellularCall", false),
+                isGroupSummary = obj.optBoolean("isGroupSummary", false),
+                isSyncSnapshot = obj.optBoolean("isSyncSnapshot", false),
+                whenMs = obj.optLong("whenMs", 0L),
+                showWhen = obj.optBoolean("showWhen", true),
+                chronometer = obj.optBoolean("chronometer", false),
+                accentColor = obj.optInt("accentColor", 0),
+                visibility = obj.optInt("visibility", 0),
+                title = obj.optString("title", ""),
+                text = obj.optString("text", ""),
+                bigText = obj.optNullableString("bigText"),
+                subText = obj.optNullableString("subText"),
+                summaryText = obj.optNullableString("summaryText"),
+                inboxLines = inboxLines,
+                conversationTitle = obj.optNullableString("conversationTitle"),
+                isGroupConv = obj.optBoolean("isGroupConv", false),
+                messages = messages,
+                progress = progress,
+                smallIconB64 = obj.optNullableString("smallIconB64"),
+                largeIconB64 = obj.optNullableString("largeIconB64"),
+                bigPicB64 = obj.optNullableString("bigPicB64"),
+                actions = actions
+            )
+        }
+
+        private fun JSONObject.optNullableString(key: String): String? {
+            if (!has(key) || isNull(key)) return null
+            return optString(key, "").takeIf { it.isNotEmpty() }
         }
     }
 }

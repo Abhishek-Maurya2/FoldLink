@@ -62,6 +62,16 @@
                 android:value="Persistent local-network companion bridge for call control, app catalog, and wireless ADB auto-enable" />
         </service>
 
+        <service
+            android:name=".FoldLinkNotificationListener"
+            android:label="FoldLink Notification Sync"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"

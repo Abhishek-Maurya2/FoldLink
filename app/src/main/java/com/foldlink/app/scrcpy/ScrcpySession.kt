@@ -50,6 +50,7 @@ class ScrcpySession(
     private val onLatencyUpdated: (decodeMs: Int) -> Unit = {},
     private val onTransportChanged: (usingDirectLan: Boolean) -> Unit = {},
     private val onFirstFrameRendered: () -> Unit = {},
+    private val onVirtualDisplayReady: (displayId: Int) -> Unit = {},
     private val onRemoteClipboard: (String) -> Unit,
     private val onDexStatusHint: (String) -> Unit = {},
     private val onSessionClosed: (reason: String?) -> Unit
@@ -161,6 +162,7 @@ class ScrcpySession(
                         val vdId = DexDisplayHelper.parseNewDisplayIdFromServerLog(line)
                         if (vdId != null) {
                             virtualDisplayId = vdId
+                            onVirtualDisplayReady(vdId)
                             DiagnosticLogBuffer.i(TAG, "[server:$scidHex] $line")
                         } else if (line.contains("ERROR", ignoreCase = true) ||
                             line.contains("Exception", ignoreCase = true) ||
@@ -273,6 +275,8 @@ class ScrcpySession(
      * 2. Fallback `cmd display get-displays` / `dumpsys display` matching the active scrcpy virtual
      *    display dimensions (eliminates silent bailouts when stdout arrives late over Direct LAN).
      */
+    fun resolveVirtualDisplayIdSync(): Int = resolveDexVirtualDisplayIdSync()
+
     private fun resolveDexVirtualDisplayIdSync(): Int {
         var vdId = virtualDisplayId
         var waitTicks = 0
