@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -173,11 +174,7 @@ class CastAodActivity : ComponentActivity() {
 
     private fun registerHideReceiver() {
         val filter = IntentFilter(ACTION_HIDE_AOD)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(hideReceiver, filter, Context.RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(hideReceiver, filter)
-        }
+        ContextCompat.registerReceiver(this, hideReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         hideReceiverRegistered = true
     }
 
