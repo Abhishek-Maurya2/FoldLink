@@ -249,8 +249,10 @@ class ScrcpySession(
         // 4. Start prioritized, coalesced bidirectional control channel
         startControlLoops(ctrlCh)
 
-        // 5. Optionally turn off physical phone screen on native mirror
-        if (settings.turnScreenOffOnMirror && displayMode == DisplayMode.NATIVE_MIRROR) {
+        // 5. Optionally turn off physical phone screen on native mirror or app streaming
+        val shouldTurnOffScreen = (displayMode == DisplayMode.NATIVE_MIRROR && settings.turnScreenOffOnMirror) ||
+            (displayMode != DisplayMode.NATIVE_MIRROR && settings.turnScreenOffOnApps)
+        if (shouldTurnOffScreen) {
             setDisplayPower(false)
         }
 

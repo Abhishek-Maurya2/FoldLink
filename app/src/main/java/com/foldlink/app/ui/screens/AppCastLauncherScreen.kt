@@ -1585,6 +1585,7 @@ private fun CompactSettingsPanel(
         SettingSwitch(s.switchEmulateTouch, settings.emulateTouchForMouse) { v -> onUpdate { it.copy(emulateTouchForMouse = v) } }
         SettingSwitch(s.switchStayAwake, settings.stayAwake) { v -> onUpdate { it.copy(stayAwake = v) } }
         SettingSwitch(s.switchTurnScreenOff, settings.turnScreenOffOnMirror) { v -> onUpdate { it.copy(turnScreenOffOnMirror = v) } }
+        SettingSwitch(s.switchTurnScreenOffOnApps, settings.turnScreenOffOnApps) { v -> onUpdate { it.copy(turnScreenOffOnApps = v) } }
 
         HorizontalDivider(color = FoldLinkColors.BorderSubtle)
 

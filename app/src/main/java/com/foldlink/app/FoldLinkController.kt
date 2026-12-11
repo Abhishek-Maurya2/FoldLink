@@ -137,7 +137,7 @@ class FoldLinkController(private val appContext: Context) {
     private val activeWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
 
     @Volatile
-    private var userMutedAudio = false
+    private var userMutedAudio = settingsPrefs.getBoolean("user_muted_audio", false)
 
     @Volatile
     private var lastConnectedHost: String? = null
@@ -298,6 +298,7 @@ class FoldLinkController(private val appContext: Context) {
 
     fun toggleAudioMuted() {
         userMutedAudio = !userMutedAudio
+        settingsPrefs.edit().putBoolean("user_muted_audio", userMutedAudio).apply()
         audioBridge.setMuted(userMutedAudio)
     }
 
@@ -310,6 +311,7 @@ class FoldLinkController(private val appContext: Context) {
             updateSettings { it.copy(audioEnabled = true) }
         }
         userMutedAudio = false
+        settingsPrefs.edit().putBoolean("user_muted_audio", false).apply()
         audioBridge.setMuted(false)
         audioBridge.start(client, profile, useDirectLan = _state.value.settings.directLanTurbo)
     }
@@ -1580,6 +1582,24 @@ class FoldLinkController(private val appContext: Context) {
             }
         }
 
+        if (prev.turnScreenOffOnApps != next.turnScreenOffOnApps) {
+            activeSessions.filter { it.displayMode != DisplayMode.NATIVE_MIRROR }.forEach { s ->
+                try {
+                    s.setDisplayPower(!next.turnScreenOffOnApps)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        if (prev.turnScreenOffOnMirror != next.turnScreenOffOnMirror) {
+            activeSessions.filter { it.displayMode == DisplayMode.NATIVE_MIRROR }.forEach { s ->
+                try {
+                    s.setDisplayPower(!next.turnScreenOffOnMirror)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         if (!prev.autoConnectKnownDevices &&
             next.autoConnectKnownDevices &&
             !userRequestedDisconnect &&
@@ -1657,7 +1677,9 @@ class FoldLinkController(private val appContext: Context) {
                 return@launch
             }
 
-            if (_state.value.settings.castAodOnPhone) {
+            if (_state.value.settings.turnScreenOffOnApps) {
+                hidePhoneCastAodSync(client)
+            } else if (_state.value.settings.castAodOnPhone) {
                 activatePhoneCastAodSync(client, windowTitle)
             } else {
                 try {
@@ -1785,6 +1807,7 @@ class FoldLinkController(private val appContext: Context) {
             bitRateMbps = settingsPrefs.getInt("bitrate_mbps", 8),
             audioEnabled = settingsPrefs.getBoolean("audio_enabled", true),
             turnScreenOffOnMirror = settingsPrefs.getBoolean("screen_off_mirror", false),
+            turnScreenOffOnApps = settingsPrefs.getBoolean("screen_off_apps", false),
             stayAwake = settingsPrefs.getBoolean("stay_awake", true),
             desktopPreset = preset,
             autoSyncClipboard = settingsPrefs.getBoolean("auto_clipboard", true),
@@ -1807,6 +1830,7 @@ class FoldLinkController(private val appContext: Context) {
             .putInt("bitrate_mbps", s.bitRateMbps)
             .putBoolean("audio_enabled", s.audioEnabled)
             .putBoolean("screen_off_mirror", s.turnScreenOffOnMirror)
+            .putBoolean("screen_off_apps", s.turnScreenOffOnApps)
             .putBoolean("stay_awake", s.stayAwake)
             .putString("desktop_preset", s.desktopPreset.name)
             .putBoolean("auto_clipboard", s.autoSyncClipboard)

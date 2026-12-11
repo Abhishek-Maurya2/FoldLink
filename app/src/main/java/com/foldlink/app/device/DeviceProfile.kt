@@ -76,6 +76,7 @@ data class StreamSettings(
     val bitRateMbps: Int = 8,
     val audioEnabled: Boolean = true,
     val turnScreenOffOnMirror: Boolean = false,
+    val turnScreenOffOnApps: Boolean = false,
     val stayAwake: Boolean = true,
     val desktopPreset: DesktopResolutionPreset = DesktopResolutionPreset.FHD_1080P,
     val autoSyncClipboard: Boolean = true,
