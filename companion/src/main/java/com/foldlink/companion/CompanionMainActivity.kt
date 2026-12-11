@@ -5,8 +5,10 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -54,15 +56,25 @@ import java.net.NetworkInterface
 class CompanionMainActivity : ComponentActivity() {
 
     private var resumeTick by mutableIntStateOf(0)
+    private var userStoppedService = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        userStoppedService = savedInstanceState?.getBoolean(KEY_USER_STOPPED_SERVICE, false) ?: false
+
+        val needsNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsNotifPermission) {
+            if (savedInstanceState == null) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
             }
+        } else {
+            requestBatteryOptimizationExemptionIfNeeded()
         }
-        startBridgeService()
+
+        if (!userStoppedService) {
+            startBridgeService()
+        }
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -92,8 +104,13 @@ class CompanionMainActivity : ComponentActivity() {
                         callGranted = callGranted,
                         usageGranted = usageGranted,
                         onStartStop = {
-                            if (running) stopService(Intent(this, CompanionBridgeService::class.java))
-                            else startBridgeService()
+                            if (running) {
+                                userStoppedService = true
+                                stopService(Intent(this, CompanionBridgeService::class.java))
+                            } else {
+                                userStoppedService = false
+                                startBridgeService()
+                            }
                         },
                         onRequestCallPermissions = {
                             requestPermissions(
@@ -101,7 +118,7 @@ class CompanionMainActivity : ComponentActivity() {
                                     Manifest.permission.READ_PHONE_STATE,
                                     Manifest.permission.ANSWER_PHONE_CALLS
                                 ),
-                                1002
+                                REQ_CALL_PERMISSIONS
                             )
                         },
                         onOpenUsageSettings = {
@@ -126,25 +143,56 @@ class CompanionMainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_USER_STOPPED_SERVICE, userStoppedService)
+    }
+
     override fun onResume() {
         super.onResume()
         resumeTick++
-        startBridgeService()
+        if (!userStoppedService) {
+            startBridgeService()
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         resumeTick++
-        startBridgeService()
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            requestBatteryOptimizationExemptionIfNeeded()
+        }
+        if (!userStoppedService) {
+            startBridgeService()
+        }
+    }
+
+    private fun requestBatteryOptimizationExemptionIfNeeded() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_BATTERY_PROMPTED, false)) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                prefs.edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply()
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun startBridgeService() {
         val intent = Intent(this, CompanionBridgeService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -186,6 +234,14 @@ class CompanionMainActivity : ComponentActivity() {
         } catch (_: Exception) {
         }
         return fallback
+    }
+
+    companion object {
+        private const val PREFS_NAME = "foldlink_companion_prefs"
+        private const val KEY_BATTERY_PROMPTED = "battery_prompted"
+        private const val KEY_USER_STOPPED_SERVICE = "user_stopped_service"
+        private const val REQ_POST_NOTIFICATIONS = 1001
+        private const val REQ_CALL_PERMISSIONS = 1002
     }
 }
 

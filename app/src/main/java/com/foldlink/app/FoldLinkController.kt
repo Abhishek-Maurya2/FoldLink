@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.hardware.usb.UsbDevice
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -24,8 +25,10 @@ import com.foldlink.app.adb.AdbClient
 import com.foldlink.app.adb.AdbDiscoveryManager
 import com.foldlink.app.adb.AdbKeyManager
 import com.foldlink.app.adb.AdbTransportType
+import com.foldlink.app.adb.CandidateBackoffTracker
 import com.foldlink.app.adb.DiscoveredUsbDevice
 import com.foldlink.app.adb.DiscoveredWifiDevice
+import com.foldlink.app.adb.KnownDeviceMatcher
 import com.foldlink.app.adb.SavedWifiEndpoint
 import com.foldlink.app.adb.UsbAdbClient
 import com.foldlink.app.adb.WifiAdbClient
@@ -65,6 +68,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.lang.ref.WeakReference
@@ -127,6 +132,10 @@ class FoldLinkController(private val appContext: Context) {
     private val openWindows = ConcurrentHashMap<String, WeakReference<CastWindowActivity>>()
     private val windowLaunchTimestamps = ConcurrentHashMap<String, Long>()
 
+    private val connectMutex = Mutex()
+    private val backoffTracker = CandidateBackoffTracker()
+    private val activeWifiNetworks = ConcurrentHashMap.newKeySet<Network>()
+
     @Volatile
     private var userMutedAudio = false
 
@@ -137,11 +146,20 @@ class FoldLinkController(private val appContext: Context) {
     private var lastConnectedPort: Int = 0
 
     @Volatile
+    private var lastConnectedSerial: String? = null
+
+    @Volatile
     private var userRequestedDisconnect = false
 
     private var postureAndHealthJob: Job? = null
+
+    @Volatile
     private var reconnectJob: Job? = null
-    private var autoConnectAttempted = false
+
+    @Volatile
+    private var autoConnectJob: Job? = null
+
+    private var networkRestartJob: Job? = null
 
     val clipboardSyncManager = ClipboardSyncManager(appContext) { text, paste ->
         activeSessions.forEach { session ->
@@ -166,6 +184,7 @@ class FoldLinkController(private val appContext: Context) {
         scope.launch {
             discoveryManager.wifiConnectDevices.collect { list ->
                 _state.update { it.copy(wifiConnectDevices = list) }
+                attemptAutoConnectFromMdns(list)
             }
         }
         scope.launch {
@@ -177,12 +196,20 @@ class FoldLinkController(private val appContext: Context) {
             discoveryManager.companionDevices.collect { list ->
                 _state.update { it.copy(companionDevices = list) }
                 if (!companionClient.isConnected.value && _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
-                    val phoneIp = _state.value.deviceProfile?.ipAddress
-                    val match = list.firstOrNull { phoneIp != null && it.host == phoneIp } ?: list.firstOrNull()
+                    val profile = _state.value.deviceProfile
+                    val phoneIp = profile?.ipAddress ?: lastConnectedHost
+                    val savedDid = profile?.serial?.let { serial ->
+                        discoveryManager.savedDevices.value.firstOrNull { it.id == serial }?.companionDeviceId
+                    }
+                    val match = list.firstOrNull { dev ->
+                        (phoneIp != null && dev.host == phoneIp) ||
+                            (savedDid != null && dev.companionDeviceId == savedDid)
+                    }
                     if (match != null) {
                         companionClient.connect(match.host, match.port)
                     }
                 }
+                attemptAutoConnectFromMdns(_state.value.wifiConnectDevices)
             }
         }
         scope.launch {
@@ -222,6 +249,14 @@ class FoldLinkController(private val appContext: Context) {
         scope.launch {
             companionClient.isConnected.collect { connected ->
                 _state.update { it.copy(companionConnected = connected) }
+            }
+        }
+        scope.launch {
+            companionClient.remoteDeviceId.collect { did ->
+                val cleanDid = did?.trim()?.takeIf { it.isNotBlank() } ?: return@collect
+                val serial = _state.value.deviceProfile?.serial
+                val host = lastConnectedHost ?: _state.value.deviceProfile?.ipAddress
+                discoveryManager.updateSavedCompanionDeviceId(serial, host, cleanDid)
             }
         }
         scope.launch {
@@ -471,17 +506,34 @@ class FoldLinkController(private val appContext: Context) {
         try {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .build()
             cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (!userRequestedDisconnect &&
-                        (_state.value.connectionStatus == ConnectionStatus.RECONNECTING ||
-                            (_state.value.connectionStatus == ConnectionStatus.DISCONNECTED && lastConnectedHost != null))
-                    ) {
-                        DiagnosticLogBuffer.i(TAG, "Red disponible tras cambio/suspensión -> intentando reconexión")
-                        discoveryManager.startMdnsDiscovery()
-                        triggerAutoReconnect()
+                    activeWifiNetworks.add(network)
+                    scope.launch {
+                        backoffTracker.resetAll()
+                        scheduleNetworkRecovery()
+                    }
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (network in activeWifiNetworks) {
+                        scope.launch {
+                            scheduleNetworkRecovery()
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    activeWifiNetworks.remove(network)
+                    scope.launch {
+                        if (activeWifiNetworks.isEmpty()) {
+                            networkRestartJob?.cancel()
+                            DiagnosticLogBuffer.i(TAG, "Wi-Fi perdido -> limpiando descubrimiento mDNS")
+                            discoveryManager.stopMdnsDiscovery()
+                            backoffTracker.resetAll()
+                        }
                     }
                 }
             })
@@ -490,13 +542,74 @@ class FoldLinkController(private val appContext: Context) {
         }
     }
 
+    private fun scheduleNetworkRecovery() {
+        networkRestartJob?.cancel()
+        networkRestartJob = scope.launch {
+            delay(300L)
+            discoveryManager.startMdnsDiscovery()
+            if (!userRequestedDisconnect && _state.value.settings.autoConnectKnownDevices) {
+                when (_state.value.connectionStatus) {
+                    ConnectionStatus.RECONNECTING -> triggerAutoReconnect()
+                    ConnectionStatus.DISCONNECTED -> {
+                        if (lastConnectedHost != null || lastConnectedSerial != null) {
+                            triggerAutoReconnect()
+                        } else {
+                            tryAutoReconnectIfConfigured()
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun attemptAutoConnectFromMdns(wifiList: List<DiscoveredWifiDevice>) {
+        if (userRequestedDisconnect) return
+        if (!_state.value.settings.autoConnectKnownDevices) return
+        if (_state.value.connectionStatus != ConnectionStatus.DISCONNECTED) return
+        if (reconnectJob?.isActive == true || connectMutex.isLocked) return
+        if (wifiList.isEmpty()) return
+
+        val match = KnownDeviceMatcher.findBestCandidate(
+            savedEndpoints = discoveryManager.savedDevices.value,
+            wifiConnectDevices = wifiList,
+            companionDevices = discoveryManager.companionDevices.value,
+            autoConnectKnownDevices = true,
+            preferredSavedId = lastConnectedSerial,
+            preferredHost = lastConnectedHost
+        ) { saved, dev ->
+            backoffTracker.canAttempt(saved.id, dev.port)
+        } ?: return
+
+        connectWifiInternal(
+            host = match.host,
+            port = match.port,
+            silentFailure = true,
+            expectedSavedDevice = match.savedEndpoint,
+            matchedDiscovery = match.discoveredDevice,
+            backoffCandidateKey = match.savedEndpoint.id
+        )
+    }
+
     private fun triggerAutoReconnect() {
         if (userRequestedDisconnect) return
+        if (!_state.value.settings.autoConnectKnownDevices) return
         if (reconnectJob?.isActive == true) return
-        val targetHost = lastConnectedHost ?: discoveryManager.savedDevices.value.firstOrNull()?.host ?: return
-        val fallbackPort = if (lastConnectedPort > 0) lastConnectedPort else {
-            discoveryManager.savedDevices.value.firstOrNull { it.host == targetHost }?.port ?: 0
+
+        val eligibleSaved = discoveryManager.savedDevices.value.filter { it.autoConnect }
+        val preferredSaved = eligibleSaved.firstOrNull {
+            (lastConnectedSerial != null && it.id == lastConnectedSerial) ||
+                (lastConnectedHost != null && it.host == lastConnectedHost)
+        } ?: eligibleSaved.firstOrNull()
+        val fallbackHost = preferredSaved?.host ?: lastConnectedHost
+        val fallbackPort = when {
+            preferredSaved != null && preferredSaved.host == fallbackHost && preferredSaved.port in 1..65535 ->
+                preferredSaved.port
+            lastConnectedPort in 1..65535 -> lastConnectedPort
+            else -> 0
         }
+        if (preferredSaved == null && (fallbackHost.isNullOrBlank() || fallbackPort !in 1..65535)) return
 
         reconnectJob = scope.launch {
             _state.update {
@@ -505,34 +618,77 @@ class FoldLinkController(private val appContext: Context) {
                     statusMessage = currentStrings().reconnectingAutoShort
                 )
             }
-            discoveryManager.startMdnsDiscovery()
+            if (discoveryManager.wifiConnectDevices.value.isEmpty()) {
+                discoveryManager.startMdnsDiscovery()
+            }
 
             for (attempt in 1..6) {
                 if (userRequestedDisconnect || _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
                     return@launch
                 }
                 delay(if (attempt == 1) 1200L else 2500L)
+                if (userRequestedDisconnect || _state.value.connectionStatus == ConnectionStatus.CONNECTED) {
+                    return@launch
+                }
 
-                val mdnsMatch = discoveryManager.wifiConnectDevices.value.firstOrNull { it.host == targetHost }
-                    ?: discoveryManager.wifiConnectDevices.value.firstOrNull()
-                val host = mdnsMatch?.host ?: targetHost
-                val port = mdnsMatch?.port ?: fallbackPort
-                if (port !in 1..65535) continue
+                val mdnsMatch = KnownDeviceMatcher.findBestCandidate(
+                    savedEndpoints = discoveryManager.savedDevices.value,
+                    wifiConnectDevices = discoveryManager.wifiConnectDevices.value,
+                    companionDevices = discoveryManager.companionDevices.value,
+                    autoConnectKnownDevices = _state.value.settings.autoConnectKnownDevices,
+                    preferredSavedId = lastConnectedSerial,
+                    preferredHost = lastConnectedHost
+                ) { saved, dev ->
+                    backoffTracker.canAttempt(saved.id, dev.port)
+                }
+
+                val host: String
+                val port: Int
+                val expectedSaved: SavedWifiEndpoint?
+                val matchedDisc: DiscoveredWifiDevice?
+                val backoffKey: String
+                if (mdnsMatch != null) {
+                    host = mdnsMatch.host
+                    port = mdnsMatch.port
+                    expectedSaved = mdnsMatch.savedEndpoint
+                    matchedDisc = mdnsMatch.discoveredDevice
+                    backoffKey = mdnsMatch.savedEndpoint.id
+                } else if (preferredSaved != null &&
+                    preferredSaved.port in 1..65535 &&
+                    backoffTracker.canAttempt(preferredSaved.id, preferredSaved.port)
+                ) {
+                    host = preferredSaved.host
+                    port = preferredSaved.port
+                    expectedSaved = preferredSaved
+                    matchedDisc = null
+                    backoffKey = preferredSaved.id
+                } else if (preferredSaved == null &&
+                    !fallbackHost.isNullOrBlank() &&
+                    fallbackPort in 1..65535 &&
+                    backoffTracker.canAttempt(fallbackHost, fallbackPort)
+                ) {
+                    host = fallbackHost
+                    port = fallbackPort
+                    expectedSaved = null
+                    matchedDisc = null
+                    backoffKey = fallbackHost
+                } else {
+                    continue
+                }
 
                 DiagnosticLogBuffer.i(TAG, "Intento de reconexión #$attempt -> $host:$port")
                 val ok = connectInternal(
                     progressMessage = currentStrings().reconnectingTo(host, port, attempt),
                     silentFailure = true,
-                    preserveWindows = true
+                    preserveWindows = true,
+                    expectedSavedDevice = expectedSaved,
+                    matchedDiscovery = matchedDisc,
+                    backoffCandidateKey = backoffKey,
+                    backoffPort = port
                 ) {
                     WifiAdbClient.connect(keyManager, host, port)
                 }
                 if (ok) {
-                    DiagnosticLogBuffer.i(TAG, "Reconexión completada -> restaurando ventanas abiertas")
-                    pruneDeadWindows()
-                    openWindows.values.forEach { ref ->
-                        ref.get()?.onConnectionRestored()
-                    }
                     return@launch
                 }
             }
@@ -548,24 +704,45 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     fun tryAutoReconnectIfConfigured() {
-        if (autoConnectAttempted || _state.value.connectionStatus != ConnectionStatus.DISCONNECTED) return
-        autoConnectAttempted = true
+        if (userRequestedDisconnect) return
+        if (!_state.value.settings.autoConnectKnownDevices) return
+        if (_state.value.connectionStatus != ConnectionStatus.DISCONNECTED) return
+        if (autoConnectJob?.isActive == true || reconnectJob?.isActive == true || connectMutex.isLocked) return
 
-        scope.launch {
+        autoConnectJob = scope.launch {
             discoveryManager.refreshUsbDevices()
-            val saved = discoveryManager.savedDevices.value
 
-            delay(850)
-            if (_state.value.connectionStatus != ConnectionStatus.DISCONNECTED) return@launch
+            if (discoveryManager.wifiConnectDevices.value.isEmpty()) {
+                delay(850)
+            }
+            if (userRequestedDisconnect ||
+                !_state.value.settings.autoConnectKnownDevices ||
+                _state.value.connectionStatus != ConnectionStatus.DISCONNECTED ||
+                reconnectJob?.isActive == true
+            ) {
+                return@launch
+            }
 
-            if (saved.isNotEmpty()) {
-                val savedHosts = saved.map { it.host }.toSet()
-                val mdnsMatch = discoveryManager.wifiConnectDevices.value.firstOrNull { it.host in savedHosts }
-                    ?: discoveryManager.wifiConnectDevices.value.firstOrNull()
-                if (mdnsMatch != null) {
-                    connectWifi(mdnsMatch.host, mdnsMatch.port, silentFailure = true)
-                    return@launch
-                }
+            val mdnsMatch = KnownDeviceMatcher.findBestCandidate(
+                savedEndpoints = discoveryManager.savedDevices.value,
+                wifiConnectDevices = discoveryManager.wifiConnectDevices.value,
+                companionDevices = discoveryManager.companionDevices.value,
+                autoConnectKnownDevices = true,
+                preferredSavedId = lastConnectedSerial,
+                preferredHost = lastConnectedHost
+            ) { saved, dev ->
+                backoffTracker.canAttempt(saved.id, dev.port)
+            }
+            if (mdnsMatch != null) {
+                connectWifiInternal(
+                    host = mdnsMatch.host,
+                    port = mdnsMatch.port,
+                    silentFailure = true,
+                    expectedSavedDevice = mdnsMatch.savedEndpoint,
+                    matchedDiscovery = mdnsMatch.discoveredDevice,
+                    backoffCandidateKey = mdnsMatch.savedEndpoint.id
+                )
+                return@launch
             }
 
             val permittedUsb = discoveryManager.usbDevices.value.firstOrNull { it.hasPermission }
@@ -574,9 +751,18 @@ class FoldLinkController(private val appContext: Context) {
                 return@launch
             }
 
-            val last = saved.firstOrNull()
+            val last = discoveryManager.savedDevices.value.firstOrNull {
+                it.autoConnect && it.port in 1..65535 && backoffTracker.canAttempt(it.id, it.port)
+            }
             if (last != null) {
-                connectWifi(last.host, last.port, silentFailure = true)
+                connectWifiInternal(
+                    host = last.host,
+                    port = last.port,
+                    silentFailure = true,
+                    expectedSavedDevice = last,
+                    matchedDiscovery = null,
+                    backoffCandidateKey = last.id
+                )
             }
         }
     }
@@ -592,6 +778,7 @@ class FoldLinkController(private val appContext: Context) {
 
     fun connectUsbDevice(usbDevice: UsbDevice) {
         userRequestedDisconnect = false
+        autoConnectJob?.cancel()
         reconnectJob?.cancel()
         discoveryManager.requestUsbPermission(usbDevice) { grantedDevice ->
             scope.launch {
@@ -604,6 +791,37 @@ class FoldLinkController(private val appContext: Context) {
 
     fun connectWifi(host: String, port: Int, silentFailure: Boolean = false) {
         val cleanHost = host.trim()
+        if (!silentFailure) {
+            backoffTracker.resetCandidate(cleanHost)
+            discoveryManager.savedDevices.value
+                .filter { it.host == cleanHost }
+                .forEach { backoffTracker.resetCandidate(it.id) }
+        }
+        val expectedSaved = discoveryManager.savedDevices.value.firstOrNull {
+            it.host == cleanHost && it.port == port
+        }
+        val matchedDisc = discoveryManager.wifiConnectDevices.value.firstOrNull {
+            it.host == cleanHost && it.port == port
+        }
+        connectWifiInternal(
+            host = cleanHost,
+            port = port,
+            silentFailure = silentFailure,
+            expectedSavedDevice = expectedSaved,
+            matchedDiscovery = matchedDisc,
+            backoffCandidateKey = expectedSaved?.id ?: cleanHost
+        )
+    }
+
+    private fun connectWifiInternal(
+        host: String,
+        port: Int,
+        silentFailure: Boolean,
+        expectedSavedDevice: SavedWifiEndpoint?,
+        matchedDiscovery: DiscoveredWifiDevice?,
+        backoffCandidateKey: String
+    ) {
+        val cleanHost = host.trim()
         if (cleanHost.isBlank() || port !in 1..65535) {
             if (!silentFailure) {
                 _state.update { it.copy(errorMessage = currentStrings().enterValidIpPort) }
@@ -611,9 +829,20 @@ class FoldLinkController(private val appContext: Context) {
             return
         }
         userRequestedDisconnect = false
+        if (!silentFailure) {
+            autoConnectJob?.cancel()
+        }
         reconnectJob?.cancel()
         scope.launch {
-            connectInternal("${currentStrings().connectingToPrefix} $cleanHost:$port...", silentFailure = silentFailure, preserveWindows = false) {
+            connectInternal(
+                progressMessage = "${currentStrings().connectingToPrefix} $cleanHost:$port...",
+                silentFailure = silentFailure,
+                preserveWindows = false,
+                expectedSavedDevice = expectedSavedDevice,
+                matchedDiscovery = matchedDiscovery,
+                backoffCandidateKey = backoffCandidateKey,
+                backoffPort = port
+            ) {
                 WifiAdbClient.connect(keyManager, cleanHost, port)
             }
         }
@@ -641,6 +870,7 @@ class FoldLinkController(private val appContext: Context) {
             res.onSuccess { ok ->
                 val cur = currentStrings()
                 if (ok) {
+                    backoffTracker.resetAll()
                     _state.update {
                         it.copy(
                             isPairingInProgress = false,
@@ -699,15 +929,29 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     fun removeSavedEndpoint(endpoint: SavedWifiEndpoint) {
+        backoffTracker.resetCandidate(endpoint.id)
         discoveryManager.removeSavedEndpoint(endpoint)
+    }
+
+    fun setSavedDeviceAutoConnect(id: String, enabled: Boolean) {
+        discoveryManager.setSavedDeviceAutoConnect(id, enabled)
+        if (enabled && !userRequestedDisconnect && _state.value.settings.autoConnectKnownDevices) {
+            tryAutoReconnectIfConfigured()
+        }
     }
 
     private suspend fun connectInternal(
         progressMessage: String,
         silentFailure: Boolean,
         preserveWindows: Boolean,
+        expectedSavedDevice: SavedWifiEndpoint? = null,
+        matchedDiscovery: DiscoveredWifiDevice? = null,
+        backoffCandidateKey: String? = null,
+        backoffPort: Int = 0,
         connector: () -> AdbClient
-    ): Boolean {
+    ): Boolean = connectMutex.withLock {
+        if (userRequestedDisconnect) return@withLock false
+
         if (!preserveWindows) {
             disconnectInternal(keepConnectingBanner = true, keepWindows = false)
         }
@@ -728,9 +972,74 @@ class FoldLinkController(private val appContext: Context) {
             }
         }
 
-        return result.fold(
+        return@withLock result.fold(
             onSuccess = { (client, profile, displays) ->
+                if (userRequestedDisconnect) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            client.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    return@fold false
+                }
+
+                // Verify serial when connecting to an identified saved device
+                val expectedSerial = expectedSavedDevice
+                    ?.takeIf { SavedWifiEndpoint.isRealSerial(it.id, it.host, it.port) }
+                    ?.id
+                if (expectedSerial != null) {
+                    val actualSerial = profile.serial.trim()
+                    val actualIsRealSerial = actualSerial.isNotBlank() &&
+                        actualSerial != client.endpointLabel &&
+                        !actualSerial.contains(':')
+                    if (actualIsRealSerial && !actualSerial.equals(expectedSerial, ignoreCase = true)) {
+                        DiagnosticLogBuffer.w(
+                            TAG,
+                            "Serial mismatch on ${client.endpointLabel}: expected=$expectedSerial actual=$actualSerial -> aborting"
+                        )
+                        withContext(Dispatchers.IO) {
+                            try {
+                                client.close()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (backoffCandidateKey != null && backoffPort in 1..65535) {
+                            backoffTracker.recordFailure(backoffCandidateKey, backoffPort, pairingRequired = false)
+                        }
+                        if (!preserveWindows) {
+                            _state.update {
+                                it.copy(
+                                    connectionStatus = ConnectionStatus.DISCONNECTED,
+                                    statusMessage = null,
+                                    errorMessage = if (silentFailure) null else currentStrings().couldNotConnect
+                                )
+                            }
+                        }
+                        return@fold false
+                    }
+                }
+
+                // Close any superseded client when preserving windows across reconnect
+                val supersededClient = activeAdbClient
+                if (supersededClient != null && supersededClient !== client) {
+                    postureAndHealthJob?.cancel()
+                    postureAndHealthJob = null
+                    audioBridge.stop()
+                    companionClient.disconnect()
+                    withContext(Dispatchers.IO) {
+                        try {
+                            supersededClient.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+
                 activeAdbClient = client
+                if (backoffCandidateKey != null) {
+                    backoffTracker.recordSuccess(backoffCandidateKey)
+                }
+                backoffTracker.recordSuccess(profile.serial)
                 DiagnosticLogBuffer.i(
                     TAG,
                     "Connected: ${profile.displayTitle} Android ${profile.androidRelease} (SDK ${profile.sdkInt}, OneUI=${profile.oneUiVersion ?: "-"}) phys=${profile.physicalWidth}x${profile.physicalHeight}@${profile.physicalDensity}dpi"
@@ -746,17 +1055,38 @@ class FoldLinkController(private val appContext: Context) {
                     currentSettings
                 }
 
+                lastConnectedSerial = profile.serial
+                var connectedHost: String? = null
+                var companionDidHint: String? = expectedSavedDevice?.companionDeviceId
                 if (client.transportType != AdbTransportType.USB) {
-                    val parts = client.endpointLabel.split(":")
-                    val host = parts.getOrNull(0)
-                    val port = parts.getOrNull(1)?.toIntOrNull()
-                    if (!host.isNullOrBlank() && port != null) {
+                    val hostPort = KnownDeviceMatcher.parseHostPort(client.endpointLabel)
+                    if (hostPort != null) {
+                        val (host, port) = hostPort
+                        connectedHost = host
                         lastConnectedHost = host
                         lastConnectedPort = port
-                        discoveryManager.saveWifiEndpoint(profile.displayTitle, host, port, profile.isZFold8)
+                        backoffTracker.recordSuccess(host)
+                        val resolvedServiceName = matchedDiscovery?.serviceName
+                            ?: discoveryManager.wifiConnectDevices.value
+                                .firstOrNull { it.host == host && it.port == port }
+                                ?.serviceName
+                        companionDidHint = discoveryManager.companionDevices.value
+                            .firstOrNull { it.host == host }
+                            ?.companionDeviceId
+                            ?: companionDidHint
+                        discoveryManager.saveWifiEndpoint(
+                            name = profile.displayTitle,
+                            host = host,
+                            port = port,
+                            isFold8 = profile.isZFold8,
+                            id = profile.serial,
+                            adbServiceName = resolvedServiceName,
+                            companionDeviceId = companionDidHint
+                        )
                     }
                 } else if (!profile.ipAddress.isNullOrBlank()) {
                     lastConnectedHost = profile.ipAddress
+                    connectedHost = profile.ipAddress
                 }
 
                 val cachedApps = withContext(Dispatchers.IO) {
@@ -777,16 +1107,41 @@ class FoldLinkController(private val appContext: Context) {
                     )
                 }
 
+                pruneDeadWindows()
+                if (openWindows.isNotEmpty()) {
+                    DiagnosticLogBuffer.i(TAG, "Conexión restaurada -> reanudando ${openWindows.size} ventana(s)")
+                    openWindows.values.forEach { ref ->
+                        ref.get()?.onConnectionRestored()
+                    }
+                }
+
                 // Start persistent background audio bridge (AAC 128k over Direct LAN TCP -> host speakers/BT)
                 if (tuned.audioEnabled && profile.sdkInt >= 30) {
                     audioBridge.setMuted(userMutedAudio)
                     audioBridge.start(client, profile, useDirectLan = tuned.directLanTurbo)
                 }
 
-                // Connect Companion bridge on the phone's Wi-Fi IP (or discovered mDNS entry)
-                val companionHost = profile.ipAddress
-                    ?: lastConnectedHost
-                    ?: discoveryManager.companionDevices.value.firstOrNull()?.host
+                // Grant permissions & background/battery exemptions to FoldLink Companion over ADB
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        client.shell(
+                            "pm grant com.foldlink.companion android.permission.WRITE_SECURE_SETTINGS 2>/dev/null; " +
+                                "dumpsys deviceidle whitelist +com.foldlink.companion 2>/dev/null; " +
+                                "cmd appops set com.foldlink.companion RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
+                                "cmd appops set com.foldlink.companion RUN_IN_BACKGROUND allow 2>/dev/null; " +
+                                "true"
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+
+                // Connect Companion bridge on the phone's Wi-Fi IP or correlated companion mDNS entry (never an unknown device)
+                val correlatedCompanionHost = discoveryManager.companionDevices.value.firstOrNull { comp ->
+                    (profile.ipAddress != null && comp.host == profile.ipAddress) ||
+                        (connectedHost != null && comp.host == connectedHost) ||
+                        (companionDidHint != null && comp.companionDeviceId == companionDidHint)
+                }?.host
+                val companionHost = profile.ipAddress ?: connectedHost ?: correlatedCompanionHost
                 if (!companionHost.isNullOrBlank()) {
                     companionClient.connect(companionHost, CompanionClient.DEFAULT_PORT)
                 }
@@ -804,6 +1159,13 @@ class FoldLinkController(private val appContext: Context) {
             },
             onFailure = { err ->
                 DiagnosticLogBuffer.w(TAG, "ADB connect failed: ${err.message}")
+                if (backoffCandidateKey != null && backoffPort in 1..65535) {
+                    backoffTracker.recordFailure(
+                        candidateKey = backoffCandidateKey,
+                        port = backoffPort,
+                        pairingRequired = err is AdbPairingRequiredException
+                    )
+                }
                 val cur = currentStrings()
                 val friendly = when {
                     silentFailure -> null
@@ -826,9 +1188,12 @@ class FoldLinkController(private val appContext: Context) {
 
     fun disconnect() {
         userRequestedDisconnect = true
+        autoConnectJob?.cancel()
         reconnectJob?.cancel()
         scope.launch {
-            disconnectInternal(keepConnectingBanner = false, keepWindows = false)
+            connectMutex.withLock {
+                disconnectInternal(keepConnectingBanner = false, keepWindows = false)
+            }
         }
     }
 
@@ -1214,6 +1579,14 @@ class FoldLinkController(private val appContext: Context) {
                 }
             }
         }
+
+        if (!prev.autoConnectKnownDevices &&
+            next.autoConnectKnownDevices &&
+            !userRequestedDisconnect &&
+            _state.value.connectionStatus == ConnectionStatus.DISCONNECTED
+        ) {
+            tryAutoReconnectIfConfigured()
+        }
     }
 
     /**
@@ -1422,6 +1795,7 @@ class FoldLinkController(private val appContext: Context) {
             castAodOnPhone = settingsPrefs.getBoolean("cast_aod_phone", true),
             lowLatencyWifiMode = settingsPrefs.getBoolean("low_latency_wifi", true),
             directLanTurbo = settingsPrefs.getBoolean("direct_lan_turbo", true),
+            autoConnectKnownDevices = settingsPrefs.getBoolean("auto_connect_known", true),
             languageCode = langCode
         )
     }
@@ -1443,6 +1817,7 @@ class FoldLinkController(private val appContext: Context) {
             .putBoolean("cast_aod_phone", s.castAodOnPhone)
             .putBoolean("low_latency_wifi", s.lowLatencyWifiMode)
             .putBoolean("direct_lan_turbo", s.directLanTurbo)
+            .putBoolean("auto_connect_known", s.autoConnectKnownDevices)
             .putString("app_language", s.languageCode)
             .apply()
     }

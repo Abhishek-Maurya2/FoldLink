@@ -2,9 +2,11 @@ package com.foldlink.companion
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -12,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -23,6 +26,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
@@ -38,9 +43,11 @@ import java.io.BufferedWriter
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -63,9 +70,13 @@ class CompanionBridgeService : Service() {
     private var regListener: NsdManager.RegistrationListener? = null
     private val clients = CopyOnWriteArrayList<ClientPeer>()
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     private val callbackExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "FoldLinkCompanion-TelCb").apply { isDaemon = true }
+    }
+    private val appsExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "FoldLinkCompanion-Apps").apply { isDaemon = true }
     }
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
@@ -74,32 +85,62 @@ class CompanionBridgeService : Service() {
     @Volatile
     private var currentCallState: String = "IDLE"
 
+    @Volatile
+    private var companionDeviceId: String = ""
+
+    private var wifiAdbAutoEnabler: WifiAdbAutoEnabler? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        companionDeviceId = getOrCreateCompanionDeviceId()
         startForegroundWithChannel()
         startServer()
         startHandoffMonitor()
         registerCallStateMonitor()
         registerMdns()
+        wifiAdbAutoEnabler = WifiAdbAutoEnabler(applicationContext).also { it.start() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Re-check call listener registration in case permissions were just granted
+        // Re-check server & call listener registration in case permissions were just granted
+        startServer()
         registerCallStateMonitor()
+        wifiAdbAutoEnabler?.ensureWirelessAdbEnabled()
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        try {
+            val restartIntent = Intent(applicationContext, CompanionBridgeService::class.java)
+            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(applicationContext, 101, restartIntent, flags)
+            } else {
+                PendingIntent.getService(applicationContext, 101, restartIntent, flags)
+            }
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000L, pending)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
-        super.onDestroy()
         running.set(false)
         dismissCastAod()
-        releaseLowLatencyWifiLock()
-        unregisterCallStateMonitor()
-        unregisterMdns()
         clients.forEach { it.close() }
         clients.clear()
+        _connectedClientsCount.value = 0
+        releaseLowLatencyWifiLock()
+        releaseWakeLock()
+        unregisterCallStateMonitor()
+        callbackExecutor.shutdownNow()
+        appsExecutor.shutdownNow()
+        unregisterMdns()
+        wifiAdbAutoEnabler?.stop()
+        wifiAdbAutoEnabler = null
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -107,7 +148,27 @@ class CompanionBridgeService : Service() {
         acceptThread?.interrupt()
         handoffThread?.interrupt()
         _serviceRunning.value = false
-        _connectedClientsCount.value = 0
+        super.onDestroy()
+    }
+
+    private fun getOrCreateCompanionDeviceId(): String {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_COMPANION_DEVICE_ID, null)?.trim()
+        if (!existing.isNullOrEmpty()) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_COMPANION_DEVICE_ID, created).apply()
+        return created
+    }
+
+    @Synchronized
+    private fun updatePowerLocks() {
+        if (running.get() && clients.isNotEmpty()) {
+            acquireWakeLock()
+            acquireLowLatencyWifiLock()
+        } else {
+            releaseLowLatencyWifiLock()
+            releaseWakeLock()
+        }
     }
 
     @Synchronized
@@ -142,6 +203,31 @@ class CompanionBridgeService : Service() {
         lowLatencyWifiLock = null
     }
 
+    @Synchronized
+    private fun acquireWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FoldLinkCompanion:BridgeWakeLock")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            cpuWakeLock = lock
+        } catch (e: Exception) {
+            Log.w(TAG, "acquireWakeLock skipped: ${e.message}")
+        }
+    }
+
+    @Synchronized
+    private fun releaseWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) {
+                cpuWakeLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        cpuWakeLock = null
+    }
+
     private fun startForegroundWithChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -158,7 +244,11 @@ class CompanionBridgeService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .build()
-        startForeground(101, notif)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(101, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(101, notif)
+        }
     }
 
     private fun hasCallControlPermissions(): Boolean {
@@ -319,23 +409,37 @@ class CompanionBridgeService : Service() {
 
     private fun startServer() {
         if (!running.compareAndSet(false, true)) return
-        _serviceRunning.value = true
         acceptThread = Thread({
+            var ss: ServerSocket? = null
             try {
-                val ss = ServerSocket(PORT)
+                ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(PORT))
+                }
                 serverSocket = ss
+                _serviceRunning.value = true
                 Log.i(TAG, "Companion LAN bridge listening on port $PORT")
                 while (running.get()) {
                     val sock = ss.accept()
                     val peer = ClientPeer(sock)
                     clients.add(peer)
                     _connectedClientsCount.value = clients.size
-                    acquireLowLatencyWifiLock()
+                    updatePowerLocks()
                     peer.start()
                 }
             } catch (e: Exception) {
                 if (running.get()) {
                     Log.w(TAG, "Bridge server stopped: ${e.message}")
+                }
+            } finally {
+                running.set(false)
+                _serviceRunning.value = false
+                try {
+                    ss?.close()
+                } catch (_: Exception) {
+                }
+                if (serverSocket === ss) {
+                    serverSocket = null
                 }
             }
         }, "FoldLinkCompanion-Accept").apply {
@@ -388,6 +492,8 @@ class CompanionBridgeService : Service() {
                 serviceName = "FoldLink-${Build.MODEL.replace(" ", "_")}"
                 serviceType = SERVICE_TYPE
                 port = PORT
+                setAttribute("did", companionDeviceId)
+                setAttribute("model", Build.MODEL)
             }
             val listener = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
@@ -426,6 +532,10 @@ class CompanionBridgeService : Service() {
     private inner class ClientPeer(private val socket: Socket) {
         private val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
         private val writeLock = Any()
+        @Volatile
+        private var closed = false
+
+        fun isClosed(): Boolean = closed || socket.isClosed
 
         fun start() {
             Thread({
@@ -440,9 +550,9 @@ class CompanionBridgeService : Service() {
                     close()
                     clients.remove(this)
                     _connectedClientsCount.value = clients.size
+                    updatePowerLocks()
                     if (clients.isEmpty()) {
                         dismissCastAod()
-                        releaseLowLatencyWifiLock()
                     }
                 }
             }, "FoldLinkCompanion-Peer").apply {
@@ -473,6 +583,7 @@ class CompanionBridgeService : Service() {
                 "PING" -> {
                     sendLine(JSONObject().apply {
                         put("type", "PONG")
+                        put("did", companionDeviceId)
                         put("model", Build.MODEL)
                         put("sdk", Build.VERSION.SDK_INT)
                         put("callAccess", hasCallControlPermissions())
@@ -480,7 +591,12 @@ class CompanionBridgeService : Service() {
                 }
 
                 "GET_APPS" -> {
-                    streamAppsCatalog(this)
+                    try {
+                        appsExecutor.execute {
+                            streamAppsCatalog(this)
+                        }
+                    } catch (_: Exception) {
+                    }
                 }
 
                 "GET_CALL_STATE" -> {
@@ -531,6 +647,7 @@ class CompanionBridgeService : Service() {
         }
 
         fun close() {
+            closed = true
             try {
                 socket.close()
             } catch (_: Exception) {
@@ -548,37 +665,43 @@ class CompanionBridgeService : Service() {
         val canvas = Canvas(bmp)
         val pngOut = ByteArrayOutputStream(8192)
 
-        for (ri in activities) {
-            val ai = ri.activityInfo?.applicationInfo ?: continue
-            val pkg = ri.activityInfo.packageName ?: continue
-            if (pkg == packageName || !seen.add(pkg)) continue
+        try {
+            for (ri in activities) {
+                if (!running.get() || peer.isClosed()) return
+                val ai = ri.activityInfo?.applicationInfo ?: continue
+                val pkg = ri.activityInfo.packageName ?: continue
+                if (pkg == packageName || !seen.add(pkg)) continue
 
-            val label = try {
-                ri.loadLabel(pm).toString().trim().ifBlank { pkg }
-            } catch (_: Exception) {
-                pkg
+                val label = try {
+                    ri.loadLabel(pm).toString().trim().ifBlank { pkg }
+                } catch (_: Exception) {
+                    pkg
+                }
+                val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                    (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+                val iconB64 = try {
+                    val drawable = ri.loadIcon(pm)
+                    renderDrawableToBase64Png(drawable, bmp, canvas, pngOut)
+                } catch (_: Exception) {
+                    ""
+                }
+
+                peer.sendLine(JSONObject().apply {
+                    put("type", "APP")
+                    put("pkg", pkg)
+                    put("name", label)
+                    put("sys", isSystem)
+                    put("icon", iconB64)
+                }.toString())
             }
-            val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (ai.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
-            val iconB64 = try {
-                val drawable = ri.loadIcon(pm)
-                renderDrawableToBase64Png(drawable, bmp, canvas, pngOut)
-            } catch (_: Exception) {
-                ""
+            if (running.get() && !peer.isClosed()) {
+                peer.sendLine(JSONObject().apply { put("type", "APPS_END") }.toString())
             }
-
-            peer.sendLine(JSONObject().apply {
-                put("type", "APP")
-                put("pkg", pkg)
-                put("name", label)
-                put("sys", isSystem)
-                put("icon", iconB64)
-            }.toString())
+        } finally {
+            bmp.recycle()
         }
-
-        bmp.recycle()
-        peer.sendLine(JSONObject().apply { put("type", "APPS_END") }.toString())
     }
 
     private fun renderDrawableToBase64Png(
@@ -610,6 +733,8 @@ class CompanionBridgeService : Service() {
     companion object {
         private const val TAG = "CompanionBridgeService"
         private const val CHANNEL_ID = "foldlink_companion_channel"
+        private const val PREFS_NAME = "foldlink_companion_prefs"
+        private const val KEY_COMPANION_DEVICE_ID = "companion_device_id"
         const val PORT = 27185
         const val SERVICE_TYPE = "_foldlink-companion._tcp."
         private const val ICON_SIZE = 96

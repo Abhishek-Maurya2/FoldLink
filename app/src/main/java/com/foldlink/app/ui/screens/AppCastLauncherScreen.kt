@@ -167,6 +167,7 @@ fun AppCastLauncherScreen(
     onSwitchUsbToWifi: () -> Unit,
     onDisconnect: () -> Unit,
     onRemoveSaved: (SavedWifiEndpoint) -> Unit,
+    onToggleSavedAutoConnect: (String, Boolean) -> Unit,
     onRefreshDiscovery: () -> Unit,
     onRefreshApps: () -> Unit,
     onLaunchApp: (RemoteAppInfo, DisplayMode?) -> Unit,
@@ -225,6 +226,7 @@ fun AppCastLauncherScreen(
                 onConnectWifi = onConnectWifi,
                 onPairWifi = onPairWifi,
                 onRemoveSaved = onRemoveSaved,
+                onToggleSavedAutoConnect = onToggleSavedAutoConnect,
                 onDisconnect = onDisconnect,
                 onOpenDonate = onOpenDonate,
                 onSelectLanguage = { lang -> onUpdateSettings { it.copy(languageCode = lang.code) } }
@@ -1573,6 +1575,9 @@ private fun CompactSettingsPanel(
 
         SettingSwitch(s.switchDirectLan, settings.directLanTurbo) { v -> onUpdate { it.copy(directLanTurbo = v) } }
         SettingSwitch(s.switchLowLatency, settings.lowLatencyWifiMode) { v -> onUpdate { it.copy(lowLatencyWifiMode = v) } }
+        SettingSwitch(s.switchAutoConnectKnown, settings.autoConnectKnownDevices) { v ->
+            onUpdate { it.copy(autoConnectKnownDevices = v) }
+        }
         SettingSwitch(s.switchCastAod, settings.castAodOnPhone) { v -> onUpdate { it.copy(castAodOnPhone = v) } }
         SettingSwitch(s.switchAudio, settings.audioEnabled) { v -> onUpdate { it.copy(audioEnabled = v) } }
         SettingSwitch(s.switchHideSoftKb, settings.hidePhoneSoftKeyboard) { v -> onUpdate { it.copy(hidePhoneSoftKeyboard = v) } }
@@ -1671,6 +1676,7 @@ private fun CompactSetupView(
     onConnectWifi: (String, Int) -> Unit,
     onPairWifi: (String, Int, String) -> Unit,
     onRemoveSaved: (SavedWifiEndpoint) -> Unit,
+    onToggleSavedAutoConnect: (String, Boolean) -> Unit,
     onDisconnect: () -> Unit,
     onOpenDonate: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit
@@ -1876,20 +1882,62 @@ private fun CompactSetupView(
                     HorizontalDivider(color = FoldLinkColors.BorderSubtle)
                     Text(s.savedDevices, color = FoldLinkColors.TextSecondary, fontSize = 11.sp)
                     state.savedEndpoints.forEach { ep ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = FoldLinkColors.SurfaceElevated.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(ep.name, color = FoldLinkColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${ep.host}:${ep.port}", color = FoldLinkColors.TextSecondary, fontSize = 11.sp)
-                            }
-                            TextButton(enabled = !busy, onClick = { onConnectWifi(ep.host, ep.port) }) {
-                                Text(s.connectAction, fontSize = 12.sp)
-                            }
-                            IconButton(onClick = { onRemoveSaved(ep) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = s.deleteDesc, tint = FoldLinkColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            ep.name,
+                                            color = FoldLinkColors.TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${ep.host}:${ep.port}",
+                                            color = FoldLinkColors.TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    TextButton(enabled = !busy, onClick = { onConnectWifi(ep.host, ep.port) }) {
+                                        Text(s.connectAction, fontSize = 12.sp)
+                                    }
+                                    IconButton(onClick = { onRemoveSaved(ep) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = s.deleteDesc,
+                                            tint = FoldLinkColors.TextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = s.autoConnectDeviceLabel,
+                                        color = FoldLinkColors.TextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Switch(
+                                        checked = ep.autoConnect,
+                                        onCheckedChange = { enabled -> onToggleSavedAutoConnect(ep.id, enabled) }
+                                    )
+                                }
                             }
                         }
                     }

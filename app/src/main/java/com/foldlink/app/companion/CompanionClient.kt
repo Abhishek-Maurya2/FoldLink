@@ -38,7 +38,12 @@ data class CompanionAppEntry(
 )
 
 sealed class CompanionMessage {
-    data class Pong(val model: String, val sdk: Int, val callAccess: Boolean) : CompanionMessage()
+    data class Pong(
+        val model: String,
+        val sdk: Int,
+        val callAccess: Boolean,
+        val deviceId: String? = null
+    ) : CompanionMessage()
     data class AppItem(val app: CompanionAppEntry) : CompanionMessage()
     data object AppsEnd : CompanionMessage()
     data class CallStateUpdate(val status: CallStatus) : CompanionMessage()
@@ -75,6 +80,9 @@ class CompanionClient {
 
     private val _callStatus = MutableStateFlow(CallStatus())
     val callStatus: StateFlow<CallStatus> = _callStatus.asStateFlow()
+
+    private val _remoteDeviceId = MutableStateFlow<String?>(null)
+    val remoteDeviceId: StateFlow<String?> = _remoteDeviceId.asStateFlow()
 
     private val _foregroundAppEvents = MutableSharedFlow<String>(
         replay = 0,
@@ -115,6 +123,7 @@ class CompanionClient {
         workerThread = null
         _isConnected.value = false
         _callStatus.value = CallStatus()
+        _remoteDeviceId.value = null
     }
 
     fun requestApps() {
@@ -176,10 +185,11 @@ class CompanionClient {
                     val msg = parseIncomingMessage(line) ?: continue
                     when (msg) {
                         is CompanionMessage.Pong -> {
+                            _remoteDeviceId.value = msg.deviceId
                             _callStatus.value = _callStatus.value.copy(callAccessGranted = msg.callAccess)
                             DiagnosticLogBuffer.i(
                                 TAG,
-                                "Companion PONG model=${msg.model} sdk=${msg.sdk} callAccess=${msg.callAccess}"
+                                "Companion PONG model=${msg.model} sdk=${msg.sdk} callAccess=${msg.callAccess} did=${msg.deviceId ?: "-"}"
                             )
                         }
 
@@ -217,6 +227,7 @@ class CompanionClient {
             } finally {
                 pendingApps.clear()
                 _isConnected.value = false
+                _remoteDeviceId.value = null
                 closeSocket()
             }
 
@@ -270,11 +281,19 @@ class CompanionClient {
                 return null
             }
             return when (obj.optString("type")) {
-                "PONG" -> CompanionMessage.Pong(
-                    model = obj.optString("model", ""),
-                    sdk = obj.optInt("sdk", 0),
-                    callAccess = obj.optBoolean("callAccess", false)
-                )
+                "PONG" -> {
+                    val did = if (!obj.has("did") || obj.isNull("did")) {
+                        null
+                    } else {
+                        obj.optString("did", "").trim().takeIf { it.isNotBlank() }
+                    }
+                    CompanionMessage.Pong(
+                        model = obj.optString("model", ""),
+                        sdk = obj.optInt("sdk", 0),
+                        callAccess = obj.optBoolean("callAccess", false),
+                        deviceId = did
+                    )
+                }
 
                 "APP" -> {
                     val pkg = obj.optString("pkg")

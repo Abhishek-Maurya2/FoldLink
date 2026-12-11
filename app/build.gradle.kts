@@ -23,8 +23,8 @@ android {
         applicationId = "com.foldlink.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "5.0.1"
+        versionCode = 27
+        versionName = "5.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

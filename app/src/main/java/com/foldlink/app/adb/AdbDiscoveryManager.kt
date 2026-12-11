@@ -15,9 +15,11 @@ import com.foldlink.app.util.DiagnosticLogBuffer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -33,16 +35,31 @@ data class DiscoveredWifiDevice(
     val serviceName: String,
     val host: String,
     val port: Int,
-    val isPairingService: Boolean
+    val isPairingService: Boolean,
+    val companionDeviceId: String? = null,
+    val model: String? = null
 )
 
 data class SavedWifiEndpoint(
+    val id: String,
     val name: String,
     val host: String,
     val port: Int,
     val isFold8: Boolean = false,
-    val lastConnectedMs: Long = System.currentTimeMillis()
-)
+    val lastConnectedMs: Long = System.currentTimeMillis(),
+    val adbServiceName: String? = null,
+    val companionDeviceId: String? = null,
+    val autoConnect: Boolean = true
+) {
+    companion object {
+        fun isRealSerial(id: String?, host: String, port: Int): Boolean {
+            val clean = id?.trim().orEmpty()
+            if (clean.isBlank()) return false
+            if (clean == "$host:$port" || clean == "[$host]:$port") return false
+            return !clean.contains(':')
+        }
+    }
+}
 
 /**
  * Discovers Android devices automatically via USB-C (UsbManager) and Wi-Fi mDNS:
@@ -77,6 +94,8 @@ class AdbDiscoveryManager(private val context: Context) {
     private val _savedDevices = MutableStateFlow<List<SavedWifiEndpoint>>(loadSavedDevices())
     val savedDevices: StateFlow<List<SavedWifiEndpoint>> = _savedDevices.asStateFlow()
 
+    private val mdnsLock = Any()
+    private val savedLock = Any()
     private var multicastLock: WifiManager.MulticastLock? = null
     private var connectListener: NsdManager.DiscoveryListener? = null
     private var pairingListener: NsdManager.DiscoveryListener? = null
@@ -169,7 +188,7 @@ class AdbDiscoveryManager(private val context: Context) {
                 )
             }
             .sortedByDescending { it.isSamsung }
-        _usbDevices.value = found
+        _usbDevices.update { found }
     }
 
     fun requestUsbPermission(device: UsbDevice, onGranted: (UsbDevice) -> Unit) {
@@ -190,63 +209,74 @@ class AdbDiscoveryManager(private val context: Context) {
 
     fun getUsbManager(): UsbManager = usbManager
 
+    fun clearDiscoveredDevices() {
+        _wifiConnectDevices.update { emptyList() }
+        _wifiPairingDevices.update { emptyList() }
+        _companionDevices.update { emptyList() }
+    }
+
     fun startMdnsDiscovery() {
-        stopMdnsDiscovery()
-        try {
-            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            multicastLock = wifiManager?.createMulticastLock("FoldLinkMdns")?.apply {
-                setReferenceCounted(true)
-                acquire()
-            }
-        } catch (e: Exception) {
-            DiagnosticLogBuffer.w(TAG, "MulticastLock unavailable: ${e.message}")
-        }
-
-        connectListener = createNsdListener(SERVICE_ADB_TLS_CONNECT, isPairing = false, targetFlow = _wifiConnectDevices)
-        pairingListener = createNsdListener(SERVICE_ADB_TLS_PAIRING, isPairing = true, targetFlow = _wifiPairingDevices)
-        companionListener = createNsdListener(SERVICE_FOLDLINK_COMPANION, isPairing = false, targetFlow = _companionDevices)
-
-        listOf(
-            SERVICE_ADB_TLS_CONNECT to connectListener,
-            SERVICE_ADB_TLS_PAIRING to pairingListener,
-            SERVICE_FOLDLINK_COMPANION to companionListener
-        ).forEach { (serviceType, listener) ->
+        synchronized(mdnsLock) {
+            stopMdnsDiscovery()
             try {
-                nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wifiManager?.createMulticastLock("FoldLinkMdns")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             } catch (e: Exception) {
-                DiagnosticLogBuffer.w(TAG, "mDNS start failed ($serviceType): ${e.message}")
+                DiagnosticLogBuffer.w(TAG, "MulticastLock unavailable: ${e.message}")
+            }
+
+            connectListener = createNsdListener(SERVICE_ADB_TLS_CONNECT, isPairing = false, targetFlow = _wifiConnectDevices)
+            pairingListener = createNsdListener(SERVICE_ADB_TLS_PAIRING, isPairing = true, targetFlow = _wifiPairingDevices)
+            companionListener = createNsdListener(SERVICE_FOLDLINK_COMPANION, isPairing = false, targetFlow = _companionDevices)
+
+            listOf(
+                SERVICE_ADB_TLS_CONNECT to connectListener,
+                SERVICE_ADB_TLS_PAIRING to pairingListener,
+                SERVICE_FOLDLINK_COMPANION to companionListener
+            ).forEach { (serviceType, listener) ->
+                try {
+                    nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+                } catch (e: Exception) {
+                    DiagnosticLogBuffer.w(TAG, "mDNS start failed ($serviceType): ${e.message}")
+                }
             }
         }
     }
 
     fun stopMdnsDiscovery() {
-        listOf(connectListener, pairingListener, companionListener).forEach { l ->
-            l?.let {
-                try {
-                    nsdManager.stopServiceDiscovery(it)
-                } catch (_: Exception) {
+        synchronized(mdnsLock) {
+            listOf(connectListener, pairingListener, companionListener).forEach { l ->
+                l?.let {
+                    try {
+                        nsdManager.stopServiceDiscovery(it)
+                    } catch (_: Exception) {
+                    }
                 }
             }
-        }
-        connectListener = null
-        pairingListener = null
-        companionListener = null
+            connectListener = null
+            pairingListener = null
+            companionListener = null
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            activeInfoCallbacks.values.forEach { cb ->
-                try {
-                    nsdManager.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
-                } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                activeInfoCallbacks.values.forEach { cb ->
+                    try {
+                        nsdManager.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback)
+                    } catch (_: Exception) {
+                    }
                 }
             }
-        }
-        activeInfoCallbacks.clear()
+            activeInfoCallbacks.clear()
 
-        try {
-            multicastLock?.let { if (it.isHeld) it.release() }
-        } catch (_: Exception) {
+            try {
+                multicastLock?.let { if (it.isHeld) it.release() }
+            } catch (_: Exception) {
+            }
+            multicastLock = null
+            clearDiscoveredDevices()
         }
-        multicastLock = null
     }
 
     private fun createNsdListener(
@@ -277,9 +307,22 @@ class AdbDiscoveryManager(private val context: Context) {
                         }
                     }
                 }
-                targetFlow.value = targetFlow.value.filterNot { it.serviceName == serviceInfo.serviceName }
+                targetFlow.update { current ->
+                    current.filterNot { it.serviceName == serviceInfo.serviceName }
+                }
             }
         }
+    }
+
+    private fun extractTxtAttributes(info: NsdServiceInfo): Pair<String?, String?> {
+        val attrs = try {
+            info.attributes
+        } catch (_: Exception) {
+            null
+        } ?: return null to null
+        val did = attrs["did"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()?.takeIf { it.isNotBlank() }
+        val model = attrs["model"]?.let { String(it, StandardCharsets.UTF_8) }?.trim()?.takeIf { it.isNotBlank() }
+        return did to model
     }
 
     private fun resolveService(
@@ -303,12 +346,23 @@ class AdbDiscoveryManager(private val context: Context) {
                     val host = addr.hostAddress ?: return
                     val port = info.port
                     if (port <= 0) return
-                    publishResolvedDevice(info.serviceName, host, port, isPairing, targetFlow)
+                    val (did, model) = extractTxtAttributes(info)
+                    publishResolvedDevice(
+                        serviceName = info.serviceName,
+                        host = host,
+                        port = port,
+                        isPairing = isPairing,
+                        companionDeviceId = did,
+                        model = model,
+                        targetFlow = targetFlow
+                    )
                 }
 
                 override fun onServiceLost() {
                     activeInfoCallbacks.remove(cbKey)
-                    targetFlow.value = targetFlow.value.filterNot { it.serviceName == serviceInfo.serviceName }
+                    targetFlow.update { current ->
+                        current.filterNot { it.serviceName == serviceInfo.serviceName }
+                    }
                 }
 
                 override fun onServiceInfoCallbackUnregistered() {
@@ -332,7 +386,16 @@ class AdbDiscoveryManager(private val context: Context) {
                         val host = info.host?.hostAddress ?: return
                         val port = info.port
                         if (port <= 0) return
-                        publishResolvedDevice(info.serviceName, host, port, isPairing, targetFlow)
+                        val (did, model) = extractTxtAttributes(info)
+                        publishResolvedDevice(
+                            serviceName = info.serviceName,
+                            host = host,
+                            port = port,
+                            isPairing = isPairing,
+                            companionDeviceId = did,
+                            model = model,
+                            targetFlow = targetFlow
+                        )
                     }
                 })
             } catch (e: Exception) {
@@ -346,70 +409,104 @@ class AdbDiscoveryManager(private val context: Context) {
         host: String,
         port: Int,
         isPairing: Boolean,
+        companionDeviceId: String?,
+        model: String?,
         targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>
     ) {
         val entry = DiscoveredWifiDevice(
             serviceName = serviceName,
             host = host,
             port = port,
-            isPairingService = isPairing
+            isPairingService = isPairing,
+            companionDeviceId = companionDeviceId,
+            model = model
         )
-        val updated = targetFlow.value
-            .filterNot { it.serviceName == entry.serviceName || (it.host == host && it.port == port) } + entry
-        targetFlow.value = updated
+        targetFlow.update { current ->
+            current.filterNot { it.serviceName == entry.serviceName || (it.host == host && it.port == port) } + entry
+        }
     }
 
-    fun saveWifiEndpoint(name: String, host: String, port: Int, isFold8: Boolean) {
-        val current = _savedDevices.value.filterNot { it.host == host && it.port == port }.toMutableList()
-        current.add(0, SavedWifiEndpoint(name, host, port, isFold8, System.currentTimeMillis()))
-        val trimmed = current.take(8)
-        _savedDevices.value = trimmed
-        persistSavedDevices(trimmed)
+    fun saveWifiEndpoint(
+        name: String,
+        host: String,
+        port: Int,
+        isFold8: Boolean,
+        id: String? = null,
+        adbServiceName: String? = null,
+        companionDeviceId: String? = null
+    ) {
+        synchronized(savedLock) {
+            var latest: List<SavedWifiEndpoint> = emptyList()
+            _savedDevices.update { current ->
+                upsertSavedEndpoint(
+                    existing = current,
+                    name = name,
+                    host = host,
+                    port = port,
+                    isFold8 = isFold8,
+                    id = id,
+                    adbServiceName = adbServiceName,
+                    companionDeviceId = companionDeviceId
+                ).also { latest = it }
+            }
+            persistSavedDevices(latest)
+        }
+    }
+
+    fun setSavedDeviceAutoConnect(id: String, enabled: Boolean) {
+        synchronized(savedLock) {
+            var latest: List<SavedWifiEndpoint> = emptyList()
+            _savedDevices.update { current ->
+                current.map { ep ->
+                    if (ep.id == id) ep.copy(autoConnect = enabled) else ep
+                }.also { latest = it }
+            }
+            persistSavedDevices(latest)
+        }
+    }
+
+    fun updateSavedCompanionDeviceId(serial: String?, host: String?, companionDeviceId: String) {
+        val cleanDid = companionDeviceId.trim()
+        if (cleanDid.isBlank()) return
+        synchronized(savedLock) {
+            var changed = false
+            var latest: List<SavedWifiEndpoint> = emptyList()
+            _savedDevices.update { current ->
+                current.map { ep ->
+                    val matchesSerial = !serial.isNullOrBlank() && ep.id == serial.trim()
+                    val matchesHost = !host.isNullOrBlank() && ep.host == host.trim()
+                    if ((matchesSerial || matchesHost) && ep.companionDeviceId != cleanDid) {
+                        changed = true
+                        ep.copy(companionDeviceId = cleanDid)
+                    } else {
+                        ep
+                    }
+                }.also { latest = it }
+            }
+            if (changed) {
+                persistSavedDevices(latest)
+            }
+        }
     }
 
     fun removeSavedEndpoint(endpoint: SavedWifiEndpoint) {
-        val updated = _savedDevices.value.filterNot { it.host == endpoint.host && it.port == endpoint.port }
-        _savedDevices.value = updated
-        persistSavedDevices(updated)
+        synchronized(savedLock) {
+            var latest: List<SavedWifiEndpoint> = emptyList()
+            _savedDevices.update { current ->
+                current.filterNot {
+                    it.id == endpoint.id || (it.host == endpoint.host && it.port == endpoint.port)
+                }.also { latest = it }
+            }
+            persistSavedDevices(latest)
+        }
     }
 
     private fun loadSavedDevices(): List<SavedWifiEndpoint> {
-        val raw = prefs.getString("endpoints_json", null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    add(
-                        SavedWifiEndpoint(
-                            name = o.optString("name", "Android"),
-                            host = o.getString("host"),
-                            port = o.getInt("port"),
-                            isFold8 = o.optBoolean("isFold8", false),
-                            lastConnectedMs = o.optLong("ts", 0L)
-                        )
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        return parseSavedDevicesJson(prefs.getString("endpoints_json", null))
     }
 
     private fun persistSavedDevices(list: List<SavedWifiEndpoint>) {
-        val arr = JSONArray()
-        list.forEach { ep ->
-            arr.put(
-                JSONObject().apply {
-                    put("name", ep.name)
-                    put("host", ep.host)
-                    put("port", ep.port)
-                    put("isFold8", ep.isFold8)
-                    put("ts", ep.lastConnectedMs)
-                }
-            )
-        }
-        prefs.edit().putString("endpoints_json", arr.toString()).apply()
+        prefs.edit().putString("endpoints_json", serializeSavedDevicesJson(list)).apply()
     }
 
     companion object {
@@ -419,5 +516,121 @@ class AdbDiscoveryManager(private val context: Context) {
         private const val SERVICE_ADB_TLS_PAIRING = "_adb-tls-pairing._tcp."
         private const val SERVICE_FOLDLINK_COMPANION = "_foldlink-companion._tcp."
         private const val SAMSUNG_VENDOR_ID = 0x04E8
+
+        private fun optNullableString(obj: JSONObject, key: String): String? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            return obj.optString(key, "").trim().takeIf { it.isNotBlank() }
+        }
+
+        fun parseSavedDevicesJson(raw: String?): List<SavedWifiEndpoint> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val host = o.optString("host", "").trim()
+                        val port = o.optInt("port", 0)
+                        if (host.isBlank() || port !in 1..65535) continue
+                        val id = optNullableString(o, "id") ?: "$host:$port"
+                        val name = o.optString("name", "Android").ifBlank { "Android" }
+                        val ts = if (o.has("ts")) o.optLong("ts", 0L) else o.optLong("lastConnectedMs", 0L)
+                        add(
+                            SavedWifiEndpoint(
+                                id = id,
+                                name = name,
+                                host = host,
+                                port = port,
+                                isFold8 = o.optBoolean("isFold8", false),
+                                lastConnectedMs = ts,
+                                adbServiceName = optNullableString(o, "adbServiceName"),
+                                companionDeviceId = optNullableString(o, "companionDeviceId"),
+                                autoConnect = o.optBoolean("autoConnect", true)
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        fun serializeSavedDevicesJson(list: List<SavedWifiEndpoint>): String {
+            val arr = JSONArray()
+            list.forEach { ep ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", ep.id)
+                        put("name", ep.name)
+                        put("host", ep.host)
+                        put("port", ep.port)
+                        put("isFold8", ep.isFold8)
+                        put("ts", ep.lastConnectedMs)
+                        if (!ep.adbServiceName.isNullOrBlank()) {
+                            put("adbServiceName", ep.adbServiceName)
+                        }
+                        if (!ep.companionDeviceId.isNullOrBlank()) {
+                            put("companionDeviceId", ep.companionDeviceId)
+                        }
+                        put("autoConnect", ep.autoConnect)
+                    }
+                )
+            }
+            return arr.toString()
+        }
+
+        fun upsertSavedEndpoint(
+            existing: List<SavedWifiEndpoint>,
+            name: String,
+            host: String,
+            port: Int,
+            isFold8: Boolean,
+            id: String? = null,
+            adbServiceName: String? = null,
+            companionDeviceId: String? = null,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<SavedWifiEndpoint> {
+            val cleanHost = host.trim()
+            val cleanId = id?.trim()?.takeIf { it.isNotBlank() } ?: "$cleanHost:$port"
+            val cleanService = adbServiceName?.trim()?.takeIf { it.isNotBlank() }
+            val cleanDid = companionDeviceId?.trim()?.takeIf { it.isNotBlank() }
+            val incomingIsSerial = SavedWifiEndpoint.isRealSerial(cleanId, cleanHost, port)
+
+            val matching = existing.filter { ep ->
+                ep.id == cleanId ||
+                    (ep.host == cleanHost && ep.port == port) ||
+                    (cleanDid != null && ep.companionDeviceId == cleanDid)
+            }
+            val primaryMatch = matching.firstOrNull {
+                SavedWifiEndpoint.isRealSerial(it.id, it.host, it.port)
+            } ?: matching.firstOrNull()
+
+            val resolvedId = when {
+                incomingIsSerial -> cleanId
+                primaryMatch != null && SavedWifiEndpoint.isRealSerial(primaryMatch.id, primaryMatch.host, primaryMatch.port) ->
+                    primaryMatch.id
+                else -> cleanId
+            }
+
+            val merged = SavedWifiEndpoint(
+                id = resolvedId,
+                name = name.trim().ifBlank { primaryMatch?.name ?: "Android" },
+                host = cleanHost,
+                port = port,
+                isFold8 = isFold8 || (primaryMatch?.isFold8 == true),
+                lastConnectedMs = nowMs,
+                adbServiceName = cleanService ?: matching.firstNotNullOfOrNull { it.adbServiceName },
+                companionDeviceId = cleanDid ?: matching.firstNotNullOfOrNull { it.companionDeviceId },
+                autoConnect = primaryMatch?.autoConnect ?: true
+            )
+
+            val remaining = existing.filterNot { ep ->
+                ep.id == cleanId ||
+                    ep.id == resolvedId ||
+                    (ep.host == cleanHost && ep.port == port) ||
+                    (cleanDid != null && ep.companionDeviceId == cleanDid)
+            }
+            return (listOf(merged) + remaining).take(8)
+        }
     }
 }

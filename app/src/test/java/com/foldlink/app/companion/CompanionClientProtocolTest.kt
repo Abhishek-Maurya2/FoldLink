@@ -17,6 +17,13 @@ class CompanionClientProtocolTest {
         assertEquals("SM-F971B", pong.model)
         assertEquals(37, pong.sdk)
         assertTrue(pong.callAccess)
+        assertNull(pong.deviceId)
+
+        val pongWithDid = CompanionClient.parseIncomingMessage(
+            """{"type":"PONG","model":"SM-F971B","sdk":37,"callAccess":false,"did":"companion-uuid-1234"}"""
+        ) as CompanionMessage.Pong
+        assertEquals("companion-uuid-1234", pongWithDid.deviceId)
+        assertFalse(pongWithDid.callAccess)
 
         val ringing = CompanionClient.parseIncomingMessage(
             """{"type":"CALL_STATE","state":"RINGING","speakerOn":false,"callAccess":true}"""

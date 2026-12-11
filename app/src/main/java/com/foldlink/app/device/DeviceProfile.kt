@@ -86,6 +86,7 @@ data class StreamSettings(
     val castAodOnPhone: Boolean = true,
     val lowLatencyWifiMode: Boolean = true,
     val directLanTurbo: Boolean = true,
+    val autoConnectKnownDevices: Boolean = true,
     val languageCode: String = "auto"
 )
 

@@ -1,12 +1,19 @@
 package com.foldlink.app
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -32,10 +39,34 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var controller: FoldLinkController
     private var pendingShortcutApp by mutableStateOf<RemoteAppInfo?>(null)
+    private var batteryPrompted = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        requestBatteryOptimizationExemptionIfNeeded()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         controller = (application as FoldLinkApplication).controller
+
+        val uiPrefs = getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+        batteryPrompted = (savedInstanceState?.getBoolean(STATE_BATTERY_PROMPTED, false) == true) ||
+            uiPrefs.getBoolean(KEY_BATTERY_PROMPTED, false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                if (savedInstanceState == null) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                requestBatteryOptimizationExemptionIfNeeded()
+            }
+        } else {
+            requestBatteryOptimizationExemptionIfNeeded()
+        }
+        startKeepAliveService()
 
         val handledUsb = handleIncomingIntent(intent)
         if (!handledUsb) {
@@ -70,6 +101,7 @@ class MainActivity : ComponentActivity() {
                         onSwitchUsbToWifi = controller::switchCurrentUsbToWifi,
                         onDisconnect = controller::disconnect,
                         onRemoveSaved = controller::removeSavedEndpoint,
+                        onToggleSavedAutoConnect = controller::setSavedDeviceAutoConnect,
                         onRefreshDiscovery = controller::refreshDiscovery,
                         onRefreshApps = { controller.refreshApps(forceRefreshIcons = true) },
                         onLaunchApp = { app, mode -> controller.launchAppInWindow(this, app, mode) },
@@ -94,6 +126,47 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_BATTERY_PROMPTED, batteryPrompted)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        startKeepAliveService()
+    }
+
+    private fun startKeepAliveService() {
+        val intent = Intent(this, HostKeepAliveService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun requestBatteryOptimizationExemptionIfNeeded() {
+        if (batteryPrompted) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                batteryPrompted = true
+                getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_BATTERY_PROMPTED, true)
+                    .apply()
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -137,5 +210,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_LAUNCH_SHORTCUT = "com.foldlink.app.LAUNCH_SHORTCUT"
+        private const val PREFS_UI = "foldlink_ui_prefs"
+        private const val KEY_BATTERY_PROMPTED = "battery_optimization_prompted"
+        private const val STATE_BATTERY_PROMPTED = "state_battery_prompted"
     }
 }
