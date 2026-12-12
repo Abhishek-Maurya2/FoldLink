@@ -23,8 +23,8 @@ android {
         applicationId = "com.foldlink.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "5.3.4"
+        versionCode = 15
+        versionName = "5.3.5"
     }
 
     val releaseStorePath = signingProp("storeFile", "FOLDLINK_KEYSTORE_PATH")
@@ -81,7 +81,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 

@@ -29,8 +29,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -86,13 +93,7 @@ class CompanionMainActivity : ComponentActivity() {
         }
         val updateManager = CompanionUpdateManager(this)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(0xFF8AB4F8),
-                    background = Color(0xFF12151B),
-                    surface = Color(0xFF1C2029)
-                )
-            ) {
+            CompanionExpressiveTheme {
                 val tick = resumeTick
                 val s = remember(tick) { CompanionI18n.current() }
                 val running by CompanionBridgeService.serviceRunning.collectAsState()
@@ -322,6 +323,28 @@ class CompanionMainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CompanionExpressiveTheme(content: @Composable () -> Unit) {
+    MaterialExpressiveTheme(
+        colorScheme = darkColorScheme(
+            primary = Color(0xFF8AB4F8),
+            onPrimary = Color(0xFF062E6F),
+            primaryContainer = Color(0xFF0842A0),
+            onPrimaryContainer = Color(0xFFD3E3FD),
+            background = Color(0xFF12151B),
+            surface = Color(0xFF1C2029),
+            surfaceContainer = Color(0xFF1F2430),
+            surfaceContainerHigh = Color(0xFF282E3D),
+            onSurface = Color(0xFFE8EAED),
+            onSurfaceVariant = Color(0xFF9AA0A6)
+        ),
+        motionScheme = MotionScheme.expressive(),
+        content = content
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CompanionUi(
     strings: CompanionStrings,
@@ -387,32 +410,63 @@ private fun CompanionUi(
             }
         }
 
-        PermissionCard(
-            title = strings.callPermTitle,
-            subtitle = strings.callPermSubtitle,
-            granted = callGranted,
-            actionLabel = if (callGranted) strings.enabledOk else strings.allowCallControl,
-            onClick = onRequestCallPermissions
-        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val topShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+            val midShape = RoundedCornerShape(6.dp)
+            val botShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+            val itemColors = ListItemDefaults.colors(containerColor = Color(0xFF1F2430))
 
-        PermissionCard(
-            title = strings.handoffTitle,
-            subtitle = strings.handoffSubtitle,
-            granted = usageGranted,
-            actionLabel = if (usageGranted) strings.enabledOk else strings.enableUsageAccess,
-            onClick = onOpenUsageSettings
-        )
-
-        NotificationSyncCard(
-            title = strings.notifPermTitle,
-            subtitle = strings.notifPermSubtitle,
-            granted = notifGranted,
-            actionLabel = if (notifGranted) strings.enabledOk else strings.enableNotifAccess,
-            syncEnabled = notifSyncEnabled,
-            toggleLabel = strings.notifSyncToggleLabel,
-            onOpenSettings = onOpenNotifListenerSettings,
-            onToggleSync = onToggleNotifSync
-        )
+            ListItem(
+                modifier = Modifier.fillMaxWidth().clip(topShape),
+                colors = itemColors,
+                headlineContent = { Text(strings.callPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                supportingContent = { Text(strings.callPermSubtitle, fontSize = 11.5.sp) },
+                trailingContent = {
+                    if (callGranted) {
+                        FilledTonalButton(onClick = onRequestCallPermissions) { Text(strings.enabledOk, fontSize = 12.sp) }
+                    } else {
+                        Button(onClick = onRequestCallPermissions) { Text(strings.allowCallControl, fontSize = 12.sp) }
+                    }
+                }
+            )
+            ListItem(
+                modifier = Modifier.fillMaxWidth().clip(midShape),
+                colors = itemColors,
+                headlineContent = { Text(strings.handoffTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                supportingContent = { Text(strings.handoffSubtitle, fontSize = 11.5.sp) },
+                trailingContent = {
+                    if (usageGranted) {
+                        FilledTonalButton(onClick = onOpenUsageSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
+                    } else {
+                        Button(onClick = onOpenUsageSettings) { Text(strings.enableUsageAccess, fontSize = 12.sp) }
+                    }
+                }
+            )
+            ListItem(
+                modifier = Modifier.fillMaxWidth().clip(midShape),
+                colors = itemColors,
+                headlineContent = { Text(strings.notifPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                supportingContent = { Text(strings.notifPermSubtitle, fontSize = 11.5.sp) },
+                trailingContent = {
+                    if (notifGranted) {
+                        FilledTonalButton(onClick = onOpenNotifListenerSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
+                    } else {
+                        Button(onClick = onOpenNotifListenerSettings) { Text(strings.enableNotifAccess, fontSize = 12.sp) }
+                    }
+                }
+            )
+            ListItem(
+                modifier = Modifier.fillMaxWidth().clip(botShape),
+                colors = itemColors,
+                headlineContent = { Text(strings.notifSyncToggleLabel, fontWeight = FontWeight.Medium, fontSize = 13.sp) },
+                trailingContent = {
+                    Switch(checked = notifSyncEnabled, onCheckedChange = onToggleNotifSync)
+                }
+            )
+        }
 
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -537,74 +591,5 @@ private fun CompanionUi(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun PermissionCard(
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    actionLabel: String,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF1C2029),
-        border = BorderStroke(1.dp, if (granted) Color(0xFF34D399).copy(alpha = 0.5f) else Color(0xFF343B4B)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(title, color = Color(0xFFE8EAED), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            }
-            Text(subtitle, color = Color(0xFF9AA0A6), fontSize = 12.sp)
-            OutlinedButton(onClick = onClick) {
-                Text(actionLabel)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NotificationSyncCard(
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    actionLabel: String,
-    syncEnabled: Boolean,
-    toggleLabel: String,
-    onOpenSettings: () -> Unit,
-    onToggleSync: (Boolean) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF1C2029),
-        border = BorderStroke(1.dp, if (granted) Color(0xFF34D399).copy(alpha = 0.5f) else Color(0xFF343B4B)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, color = Color(0xFFE8EAED), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(subtitle, color = Color(0xFF9AA0A6), fontSize = 12.sp)
-            OutlinedButton(onClick = onOpenSettings) {
-                Text(actionLabel)
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = toggleLabel,
-                    color = Color(0xFFE8EAED),
-                    fontSize = 13.sp,
-                    modifier = Modifier.weight(1f).padding(end = 12.dp)
-                )
-                Switch(
-                    checked = syncEnabled,
-                    onCheckedChange = onToggleSync
-                )
-            }
-        }
     }
 }
