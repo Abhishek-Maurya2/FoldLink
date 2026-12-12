@@ -66,6 +66,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SyncDisabled
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Usb
@@ -146,6 +147,8 @@ import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import com.foldlink.app.ui.components.NotificationCenterPanel
 import com.foldlink.app.ui.theme.ExpressiveButtonGroup
 import com.foldlink.app.ui.theme.ExpressiveGroupAction
+import com.foldlink.app.ui.theme.ExpressiveIconButtonGroup
+import com.foldlink.app.ui.theme.ExpressiveIconGroupAction
 import com.foldlink.app.ui.theme.ExpressiveSplitButton
 import com.foldlink.app.ui.theme.ExpressiveToggleButtonGroup
 import com.foldlink.app.ui.theme.FoldLinkColors
@@ -166,12 +169,6 @@ private enum class DrawerOverlayPanel {
     CLIPBOARD,
     SETTINGS,
     DEVICES
-}
-
-private enum class AppDrawerFilter {
-    ALL,
-    FAVORITES,
-    RECENTS
 }
 
 /**
@@ -224,9 +221,7 @@ fun AppCastLauncherScreen(
     val s = LocalStrings.current
     val appContext = LocalContext.current.applicationContext
     val appController = remember(appContext) { (appContext as? FoldLinkApplication)?.controller }
-    var searchQuery by remember { mutableStateOf("") }
     var showSystemApps by remember { mutableStateOf(false) }
-    var drawerFilter by remember { mutableStateOf(AppDrawerFilter.ALL) }
     var activeOverlay by remember { mutableStateOf(DrawerOverlayPanel.NONE) }
     var showDeviceSwitcherDropdown by remember { mutableStateOf(false) }
 
@@ -357,7 +352,7 @@ fun AppCastLauncherScreen(
             val transportIcon = if (profile.transportType == AdbTransportType.USB) Icons.Rounded.Usb else Icons.Rounded.Wifi
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = transportIcon,
@@ -374,6 +369,38 @@ fun AppCastLauncherScreen(
                     color = FoldLinkColors.TextSecondary,
                     fontSize = 10.5.sp
                 )
+                FilledTonalIconButton(
+                    onClick = {
+                        activeOverlay = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                            DrawerOverlayPanel.NONE
+                        } else {
+                            DrawerOverlayPanel.OPTIONS_MENU
+                        }
+                    },
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            FoldLinkColors.ChevronCircleBg
+                        },
+                        contentColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            FoldLinkColors.TextPrimary
+                        }
+                    ),
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                            Icons.Rounded.KeyboardArrowUp
+                        } else {
+                            Icons.Rounded.KeyboardArrowDown
+                        },
+                        contentDescription = s.optionsDesc,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
@@ -385,188 +412,6 @@ fun AppCastLauncherScreen(
                 onEnd = onEndCall,
                 onToggleSpeaker = onToggleCallSpeaker
             )
-        }
-
-        // ---- TOP SEARCH PILL + SETTINGS GEAR ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = FoldLinkColors.SearchPillBg,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 13.dp, end = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = s.searchAppsPlaceholder,
-                        tint = FoldLinkColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = s.searchAppsPlaceholder,
-                                color = FoldLinkColors.TextSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                if (activeOverlay != DrawerOverlayPanel.NONE) {
-                                    activeOverlay = DrawerOverlayPanel.NONE
-                                }
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = FoldLinkColors.TextPrimary,
-                                fontSize = 13.sp
-                            ),
-                            cursorBrush = SolidColor(FoldLinkColors.PrimaryCyan),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = s.clearDesc,
-                                tint = FoldLinkColors.TextSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) FoldLinkColors.PrimaryCyan.copy(alpha = 0.25f)
-                                else FoldLinkColors.ChevronCircleBg
-                            )
-                            .clickable {
-                                activeOverlay = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                                    DrawerOverlayPanel.NONE
-                                } else {
-                                    DrawerOverlayPanel.OPTIONS_MENU
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                                Icons.Rounded.KeyboardArrowUp
-                            } else {
-                                Icons.Rounded.KeyboardArrowDown
-                            },
-                            contentDescription = s.optionsDesc,
-                            tint = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                                FoldLinkColors.PrimaryCyan
-                            } else {
-                                FoldLinkColors.TextPrimary
-                            },
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Notifications Bell with live M3E BadgedBox + FilledTonalIconButton
-            val notifCount = state.phoneNotifications.size
-            val showNotifWarn = state.companionConnected && !state.notifAccessState.listenerGranted
-            BadgedBox(
-                badge = {
-                    if (notifCount > 0 || showNotifWarn) {
-                        Badge(
-                            containerColor = if (notifCount > 0) FoldLinkColors.PrimaryCyan else FoldLinkColors.FoldGold,
-                            contentColor = Color(0xFF062E6F)
-                        ) {
-                            Text(if (notifCount > 99) "99+" else if (notifCount > 0) notifCount.toString() else "!")
-                        }
-                    }
-                }
-            ) {
-                FilledTonalIconButton(
-                    onClick = {
-                        activeOverlay = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
-                            DrawerOverlayPanel.NONE
-                        } else {
-                            DrawerOverlayPanel.NOTIFICATIONS
-                        }
-                    },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            FoldLinkColors.SearchPillBg
-                        },
-                        contentColor = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            FoldLinkColors.TextPrimary
-                        }
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Notifications,
-                        contentDescription = s.notificationsCenterTitle,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            // Settings gear
-            FilledTonalIconButton(
-                onClick = {
-                    activeOverlay = if (activeOverlay == DrawerOverlayPanel.SETTINGS) {
-                        DrawerOverlayPanel.NONE
-                    } else {
-                        DrawerOverlayPanel.SETTINGS
-                    }
-                },
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (activeOverlay == DrawerOverlayPanel.SETTINGS) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        FoldLinkColors.SearchPillBg
-                    },
-                    contentColor = if (activeOverlay == DrawerOverlayPanel.SETTINGS) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        FoldLinkColors.TextPrimary
-                    }
-                ),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = s.settingsDesc,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
         }
 
         // ---- OVERLAY PANELS ----
@@ -604,31 +449,19 @@ fun AppCastLauncherScreen(
             )
         }
 
-        AnimatedVisibility(visible = activeOverlay == DrawerOverlayPanel.SETTINGS) {
-            CompactSettingsPanel(
-                state = state,
-                onClose = { activeOverlay = DrawerOverlayPanel.NONE },
-                onRefreshApps = {
-                    activeOverlay = DrawerOverlayPanel.NONE
-                    onRefreshApps()
-                },
-                onOpenDevices = { activeOverlay = DrawerOverlayPanel.DEVICES },
-                onCopyDiagnostics = onCopyDiagnostics,
-                onCheckForUpdates = { appController?.checkForUpdates() },
-                onDownloadUpdate = { appController?.downloadAndInstallUpdate() },
-                onInstallUpdate = { appController?.installDownloadedUpdate() },
-                onSaveUpdateToken = { token -> appController?.saveGitHubUpdateToken(token) },
-                getSavedUpdateToken = { appController?.getSavedGitHubUpdateToken().orEmpty() },
-                onUpdate = onUpdateSettings
-            )
-        }
-
-        // ---- MAIN APPS DRAWER OR NOTIFICATIONS TAB ----
+        // ---- MAIN APPS DRAWER, NOTIFICATIONS OR SETTINGS TAB ----
         if (activeOverlay == DrawerOverlayPanel.NONE ||
             activeOverlay == DrawerOverlayPanel.OPTIONS_MENU ||
-            activeOverlay == DrawerOverlayPanel.NOTIFICATIONS
+            activeOverlay == DrawerOverlayPanel.NOTIFICATIONS ||
+            activeOverlay == DrawerOverlayPanel.SETTINGS
         ) {
-            val selectedTabIndex = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) 1 else 0
+            val selectedTabIndex = when (activeOverlay) {
+                DrawerOverlayPanel.NOTIFICATIONS -> 1
+                DrawerOverlayPanel.SETTINGS -> 2
+                else -> 0
+            }
+            val notifCount = state.phoneNotifications.size
+            val showNotifWarn = state.companionConnected && !state.notifAccessState.listenerGranted
             PrimaryTabRow(
                 selectedTabIndex = selectedTabIndex,
                 containerColor = FoldLinkColors.SidebarBg,
@@ -637,22 +470,32 @@ fun AppCastLauncherScreen(
                 Tab(
                     selected = selectedTabIndex == 0,
                     onClick = { activeOverlay = DrawerOverlayPanel.NONE },
-                    text = { Text(s.filterAll, fontSize = 12.5.sp, maxLines = 1) },
-                    icon = { Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    icon = { Icon(Icons.Rounded.Apps, contentDescription = s.tabApps, modifier = Modifier.size(22.dp)) }
                 )
                 Tab(
                     selected = selectedTabIndex == 1,
                     onClick = { activeOverlay = DrawerOverlayPanel.NOTIFICATIONS },
-                    text = {
-                        val count = state.phoneNotifications.size
-                        Text(
-                            if (count > 0) "${s.notificationsCenterTitle} ($count)" else s.notificationsCenterTitle,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    icon = { Icon(Icons.Rounded.Notifications, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (notifCount > 0 || showNotifWarn) {
+                                    Badge(
+                                        containerColor = if (notifCount > 0) FoldLinkColors.PrimaryCyan else FoldLinkColors.FoldGold,
+                                        contentColor = Color(0xFF062E6F)
+                                    ) {
+                                        Text(if (notifCount > 99) "99+" else if (notifCount > 0) notifCount.toString() else "!")
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Notifications, contentDescription = s.tabNotifications, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                )
+                Tab(
+                    selected = selectedTabIndex == 2,
+                    onClick = { activeOverlay = DrawerOverlayPanel.SETTINGS },
+                    icon = { Icon(Icons.Rounded.Settings, contentDescription = s.settingsLabel, modifier = Modifier.size(22.dp)) }
                 )
             }
             if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
@@ -669,53 +512,39 @@ fun AppCastLauncherScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 )
-            } else {
-                Row(
+            } else if (activeOverlay == DrawerOverlayPanel.SETTINGS) {
+                Box(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AppDrawerFilter.entries.forEach { f ->
-                        val filterLabel = when (f) {
-                            AppDrawerFilter.ALL -> s.filterAll
-                            AppDrawerFilter.FAVORITES -> s.filterFavorites
-                            AppDrawerFilter.RECENTS -> s.filterRecents
-                        }
-                        FilterChip(
-                            selected = drawerFilter == f,
-                            onClick = { drawerFilter = f },
-                            label = { Text(filterLabel, fontSize = 11.5.sp) },
-                            modifier = Modifier.height(30.dp)
-                        )
-                    }
+                    CompactSettingsPanel(
+                        state = state,
+                        onClose = { activeOverlay = DrawerOverlayPanel.NONE },
+                        onRefreshApps = {
+                            activeOverlay = DrawerOverlayPanel.NONE
+                            onRefreshApps()
+                        },
+                        onOpenDevices = { activeOverlay = DrawerOverlayPanel.DEVICES },
+                        onCopyDiagnostics = onCopyDiagnostics,
+                        onCheckForUpdates = { appController?.checkForUpdates() },
+                        onDownloadUpdate = { appController?.downloadAndInstallUpdate() },
+                        onInstallUpdate = { appController?.installDownloadedUpdate() },
+                        onSaveUpdateToken = { token -> appController?.saveGitHubUpdateToken(token) },
+                        getSavedUpdateToken = { appController?.getSavedGitHubUpdateToken().orEmpty() },
+                        onUpdate = onUpdateSettings
+                    )
                 }
-
+            } else {
                 val filteredApps = remember(
                     state.installedApps,
-                    state.recentPackages,
-                    searchQuery,
                     showSystemApps,
-                    drawerFilter,
                     state.settings.excludeSensitiveApps
                 ) {
-                    val q = searchQuery.trim()
-                    val base = state.installedApps.filter { app ->
+                    state.installedApps.filter { app ->
                         val excludedSensitive = state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(app.packageName)
                         val matchesSys = showSystemApps || !app.isSystem || app.isPinned
-                        val matchesQ = q.isEmpty() ||
-                            app.name.contains(q, ignoreCase = true) ||
-                            app.packageName.contains(q, ignoreCase = true)
-                        !excludedSensitive && matchesSys && matchesQ
-                    }
-                    when (drawerFilter) {
-                        AppDrawerFilter.ALL -> base
-                        AppDrawerFilter.FAVORITES -> base.filter { it.isPinned }
-                        AppDrawerFilter.RECENTS -> {
-                            val map = base.associateBy { it.packageName }
-                            state.recentPackages.mapNotNull { map[it] }
-                        }
+                        !excludedSensitive && matchesSys
                     }
                 }
 
@@ -727,7 +556,7 @@ fun AppCastLauncherScreen(
                         .take(6)
                 }
 
-                if (drawerFilter == AppDrawerFilter.ALL && searchQuery.isBlank() && recentStripApps.isNotEmpty()) {
+                if (recentStripApps.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -777,11 +606,7 @@ fun AppCastLauncherScreen(
                         }
                     } else if (filteredApps.isEmpty()) {
                         Text(
-                            text = when (drawerFilter) {
-                                AppDrawerFilter.FAVORITES -> s.emptyFavorites
-                                AppDrawerFilter.RECENTS -> s.emptyRecents
-                                AppDrawerFilter.ALL -> s.emptyApps
-                            },
+                            text = s.emptyApps,
                             color = FoldLinkColors.TextSecondary,
                             fontSize = 12.5.sp,
                             textAlign = TextAlign.Center,
@@ -824,74 +649,69 @@ fun AppCastLauncherScreen(
                 onNext = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
             )
 
-            // ---- TRANSVERSAL BOTTOM BAR: Apps | Alerts | Mirror | Clipboard ----
+            // ---- M3E FOOTER: [Clipboard, Mirror, Audio] | [Sync On, Sync Off] ----
             HorizontalDivider(color = FoldLinkColors.BorderSubtle.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(FoldLinkColors.SidebarBg)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                BottomQuickPill(
-                    icon = Icons.Rounded.Apps,
-                    label = s.tabApps,
-                    accent = FoldLinkColors.PrimaryCyan,
-                    selected = activeOverlay == DrawerOverlayPanel.NONE,
-                    modifier = Modifier.weight(1f),
-                    onClick = { activeOverlay = DrawerOverlayPanel.NONE }
-                )
-                BottomQuickPill(
-                    icon = Icons.Rounded.Notifications,
-                    label = if (state.phoneNotifications.isNotEmpty()) {
-                        "${s.tabNotifications} (${state.phoneNotifications.size})"
-                    } else {
-                        s.tabNotifications
-                    },
-                    accent = FoldLinkColors.PrimaryCyan,
-                    selected = activeOverlay == DrawerOverlayPanel.NOTIFICATIONS,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        activeOverlay = if (activeOverlay == DrawerOverlayPanel.NOTIFICATIONS) {
-                            DrawerOverlayPanel.NONE
-                        } else {
-                            DrawerOverlayPanel.NOTIFICATIONS
-                        }
-                    }
-                )
-                BottomQuickPill(
-                    icon = Icons.Rounded.PhoneAndroid,
-                    label = s.tabMirror,
-                    accent = FoldLinkColors.TextPrimary,
-                    selected = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onLaunchScreenMode(DisplayMode.NATIVE_MIRROR) }
-                )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (activeOverlay == DrawerOverlayPanel.CLIPBOARD) FoldLinkColors.PrimaryCyan.copy(alpha = 0.22f)
-                            else FoldLinkColors.SearchPillBg
-                        )
-                        .clickable {
-                            activeOverlay = if (activeOverlay == DrawerOverlayPanel.CLIPBOARD) {
-                                DrawerOverlayPanel.NONE
-                            } else {
-                                DrawerOverlayPanel.CLIPBOARD
+                ExpressiveIconButtonGroup(
+                    items = listOf(
+                        ExpressiveIconGroupAction(
+                            icon = { Icon(Icons.Rounded.ContentPaste, contentDescription = s.clipboardLabel, modifier = Modifier.size(18.dp)) },
+                            contentDescription = s.clipboardLabel,
+                            selected = activeOverlay == DrawerOverlayPanel.CLIPBOARD,
+                            onClick = {
+                                activeOverlay = if (activeOverlay == DrawerOverlayPanel.CLIPBOARD) {
+                                    DrawerOverlayPanel.NONE
+                                } else {
+                                    DrawerOverlayPanel.CLIPBOARD
+                                }
                             }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.ContentPaste,
-                        contentDescription = s.clipboardLabel,
-                        tint = FoldLinkColors.PrimaryCyan,
-                        modifier = Modifier.size(17.dp)
+                        ),
+                        ExpressiveIconGroupAction(
+                            icon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = s.tabMirror, modifier = Modifier.size(18.dp)) },
+                            contentDescription = s.tabMirror,
+                            selected = false,
+                            onClick = { onLaunchScreenMode(DisplayMode.NATIVE_MIRROR) }
+                        ),
+                        ExpressiveIconGroupAction(
+                            icon = {
+                                Icon(
+                                    if (state.audioMuted || !state.audioStreaming) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    contentDescription = s.mutePhoneAudioDesc,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            contentDescription = s.mutePhoneAudioDesc,
+                            selected = state.audioStreaming && !state.audioMuted,
+                            onClick = {
+                                if (!state.audioStreaming) onRestartAudio() else onToggleAudioMuted()
+                            }
+                        )
                     )
-                }
+                )
+
+                ExpressiveIconButtonGroup(
+                    items = listOf(
+                        ExpressiveIconGroupAction(
+                            icon = { Icon(Icons.Rounded.Sync, contentDescription = s.switchSyncNotifications, modifier = Modifier.size(18.dp)) },
+                            contentDescription = s.switchSyncNotifications,
+                            selected = state.settings.syncNotifications,
+                            onClick = { onUpdateSettings { it.copy(syncNotifications = true) } }
+                        ),
+                        ExpressiveIconGroupAction(
+                            icon = { Icon(Icons.Rounded.SyncDisabled, contentDescription = s.switchSyncNotifications, modifier = Modifier.size(18.dp)) },
+                            contentDescription = s.switchSyncNotifications,
+                            selected = !state.settings.syncNotifications,
+                            onClick = { onUpdateSettings { it.copy(syncNotifications = false) } }
+                        )
+                    )
+                )
             }
         }
     }
@@ -1184,41 +1004,6 @@ private fun AppCastIconTile(
                     showModeMenu = false
                     onPinShortcut()
                 }
-            )
-        }
-    }
-}
-
-@Composable
-private fun BottomQuickPill(
-    icon: ImageVector,
-    label: String,
-    accent: Color,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) FoldLinkColors.PrimaryCyan.copy(alpha = 0.22f) else FoldLinkColors.SearchPillBg,
-        modifier = modifier
-            .height(34.dp)
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = label,
-                color = FoldLinkColors.TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
     }

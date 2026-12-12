@@ -161,6 +161,52 @@ data class ExpressiveGroupAction(
     val icon: (@Composable () -> Unit)? = null
 )
 
+data class ExpressiveIconGroupAction(
+    val icon: @Composable () -> Unit,
+    val contentDescription: String,
+    val selected: Boolean = false,
+    val onClick: () -> Unit
+)
+
+@Composable
+fun ExpressiveIconButtonGroup(
+    items: List<ExpressiveIconGroupAction>,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEachIndexed { idx, item ->
+            val shape = connectedHorizontalShape(idx, items.size)
+            if (item.selected) {
+                Button(
+                    onClick = item.onClick,
+                    shape = shape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(38.dp)
+                ) {
+                    item.icon()
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = item.onClick,
+                    shape = shape,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(38.dp)
+                ) {
+                    item.icon()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ExpressiveButtonGroup(
     items: List<ExpressiveGroupAction>,

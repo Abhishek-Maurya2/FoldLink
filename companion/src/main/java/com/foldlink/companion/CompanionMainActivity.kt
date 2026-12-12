@@ -14,8 +14,10 @@ import android.os.Process
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,9 +29,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -404,82 +412,108 @@ private fun CompanionUi(
             }
         }
 
+        val allPermissionsGranted = callGranted && usageGranted && notifGranted
+        val grantedCount = listOf(callGranted, usageGranted, notifGranted).count { it }
+        var permissionsExpanded by remember(allPermissionsGranted) { mutableStateOf(!allPermissionsGranted) }
+        val singleShape = RoundedCornerShape(22.dp)
+        val topShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+        val midShape = RoundedCornerShape(6.dp)
+        val botShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+        val itemColors = ListItemDefaults.colors(containerColor = Color(0xFF1F2430))
+
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            val topShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
-            val midShape = RoundedCornerShape(6.dp)
-            val botShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
-            val itemColors = ListItemDefaults.colors(containerColor = Color(0xFF1F2430))
-
             ListItem(
-                modifier = Modifier.fillMaxWidth().clip(topShape),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(if (permissionsExpanded) topShape else singleShape)
+                    .clickable { permissionsExpanded = !permissionsExpanded },
                 colors = itemColors,
-                headlineContent = { Text(strings.callPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
-                supportingContent = { Text(strings.callPermSubtitle, fontSize = 11.5.sp) },
+                leadingContent = {
+                    Icon(
+                        imageVector = if (allPermissionsGranted) Icons.Rounded.VerifiedUser else Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = if (allPermissionsGranted) Color(0xFF34D399) else Color(0xFF8AB4F8)
+                    )
+                },
+                headlineContent = {
+                    Text(
+                        text = if (allPermissionsGranted) "All permissions granted" else "Permissions required",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        text = "$grantedCount/3 enabled • Tap to ${if (permissionsExpanded) "collapse" else "view"}",
+                        fontSize = 11.5.sp
+                    )
+                },
                 trailingContent = {
-                    if (callGranted) {
-                        FilledTonalButton(onClick = onRequestCallPermissions) { Text(strings.enabledOk, fontSize = 12.sp) }
-                    } else {
-                        Button(onClick = onRequestCallPermissions) { Text(strings.allowCallControl, fontSize = 12.sp) }
-                    }
+                    Icon(
+                        imageVector = if (permissionsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null
+                    )
                 }
             )
-            ListItem(
-                modifier = Modifier.fillMaxWidth().clip(midShape),
-                colors = itemColors,
-                headlineContent = { Text(strings.handoffTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
-                supportingContent = { Text(strings.handoffSubtitle, fontSize = 11.5.sp) },
-                trailingContent = {
-                    if (usageGranted) {
-                        FilledTonalButton(onClick = onOpenUsageSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
-                    } else {
-                        Button(onClick = onOpenUsageSettings) { Text(strings.enableUsageAccess, fontSize = 12.sp) }
-                    }
-                }
-            )
-            ListItem(
-                modifier = Modifier.fillMaxWidth().clip(midShape),
-                colors = itemColors,
-                headlineContent = { Text(strings.notifPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
-                supportingContent = { Text(strings.notifPermSubtitle, fontSize = 11.5.sp) },
-                trailingContent = {
-                    if (notifGranted) {
-                        FilledTonalButton(onClick = onOpenNotifListenerSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
-                    } else {
-                        Button(onClick = onOpenNotifListenerSettings) { Text(strings.enableNotifAccess, fontSize = 12.sp) }
-                    }
-                }
-            )
-            ListItem(
-                modifier = Modifier.fillMaxWidth().clip(botShape),
-                colors = itemColors,
-                headlineContent = { Text(strings.notifSyncToggleLabel, fontWeight = FontWeight.Medium, fontSize = 13.sp) },
-                trailingContent = {
-                    Switch(checked = notifSyncEnabled, onCheckedChange = onToggleNotifSync)
-                }
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xFF1C2029),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(strings.aodSectionTitle, color = Color(0xFFE8EAED), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(
-                    strings.aodSectionBody,
-                    color = Color(0xFF9AA0A6),
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp
-                )
-                OutlinedButton(onClick = onOpenDevOptions) {
-                    Text(strings.devOptions)
+            AnimatedVisibility(visible = permissionsExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    ListItem(
+                        modifier = Modifier.fillMaxWidth().clip(midShape),
+                        colors = itemColors,
+                        headlineContent = { Text(strings.callPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                        supportingContent = { Text(strings.callPermSubtitle, fontSize = 11.5.sp) },
+                        trailingContent = {
+                            if (callGranted) {
+                                FilledTonalButton(onClick = onRequestCallPermissions) { Text(strings.enabledOk, fontSize = 12.sp) }
+                            } else {
+                                Button(onClick = onRequestCallPermissions) { Text(strings.allowCallControl, fontSize = 12.sp) }
+                            }
+                        }
+                    )
+                    ListItem(
+                        modifier = Modifier.fillMaxWidth().clip(midShape),
+                        colors = itemColors,
+                        headlineContent = { Text(strings.handoffTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                        supportingContent = { Text(strings.handoffSubtitle, fontSize = 11.5.sp) },
+                        trailingContent = {
+                            if (usageGranted) {
+                                FilledTonalButton(onClick = onOpenUsageSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
+                            } else {
+                                Button(onClick = onOpenUsageSettings) { Text(strings.enableUsageAccess, fontSize = 12.sp) }
+                            }
+                        }
+                    )
+                    ListItem(
+                        modifier = Modifier.fillMaxWidth().clip(botShape),
+                        colors = itemColors,
+                        headlineContent = { Text(strings.notifPermTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp) },
+                        supportingContent = { Text(strings.notifPermSubtitle, fontSize = 11.5.sp) },
+                        trailingContent = {
+                            if (notifGranted) {
+                                FilledTonalButton(onClick = onOpenNotifListenerSettings) { Text(strings.enabledOk, fontSize = 12.sp) }
+                            } else {
+                                Button(onClick = onOpenNotifListenerSettings) { Text(strings.enableNotifAccess, fontSize = 12.sp) }
+                            }
+                        }
+                    )
                 }
             }
         }
+
+        ListItem(
+            modifier = Modifier.fillMaxWidth().clip(singleShape),
+            colors = itemColors,
+            headlineContent = { Text(strings.notifSyncToggleLabel, fontWeight = FontWeight.Medium, fontSize = 13.sp) },
+            trailingContent = {
+                Switch(checked = notifSyncEnabled, onCheckedChange = onToggleNotifSync)
+            }
+        )
 
         Surface(
             shape = RoundedCornerShape(14.dp),
