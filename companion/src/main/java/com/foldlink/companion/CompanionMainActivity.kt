@@ -29,14 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonGroup
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -323,10 +320,9 @@ class CompanionMainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CompanionExpressiveTheme(content: @Composable () -> Unit) {
-    MaterialExpressiveTheme(
+    MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Color(0xFF8AB4F8),
             onPrimary = Color(0xFF062E6F),
@@ -339,12 +335,10 @@ private fun CompanionExpressiveTheme(content: @Composable () -> Unit) {
             onSurface = Color(0xFFE8EAED),
             onSurfaceVariant = Color(0xFF9AA0A6)
         ),
-        motionScheme = MotionScheme.expressive(),
         content = content
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CompanionUi(
     strings: CompanionStrings,

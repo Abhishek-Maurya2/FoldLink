@@ -71,17 +71,14 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiProtectedSetup
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -95,14 +92,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SplitButtonDefaults
-import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,6 +144,10 @@ import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import com.foldlink.app.ui.components.NotificationCenterPanel
+import com.foldlink.app.ui.theme.ExpressiveButtonGroup
+import com.foldlink.app.ui.theme.ExpressiveGroupAction
+import com.foldlink.app.ui.theme.ExpressiveSplitButton
+import com.foldlink.app.ui.theme.ExpressiveToggleButtonGroup
 import com.foldlink.app.ui.theme.FoldLinkColors
 import com.foldlink.app.ui.theme.SegmentedListColumn
 import com.foldlink.app.ui.theme.SegmentedListItem
@@ -1226,7 +1224,6 @@ private fun BottomQuickPill(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun QuickOptionsPanel(
     state: FoldLinkCoreState,
@@ -1243,10 +1240,6 @@ private fun QuickOptionsPanel(
     val s = LocalStrings.current
     val profile = state.deviceProfile ?: return
     var mirrorMenuExpanded by remember { mutableStateOf(false) }
-    val arrowRotation by animateFloatAsState(
-        targetValue = if (mirrorMenuExpanded) 180f else 0f,
-        label = "SplitArrowRotation"
-    )
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = FoldLinkColors.SurfaceCard,
@@ -1300,35 +1293,17 @@ private fun QuickOptionsPanel(
             }
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                SplitButtonLayout(
-                    modifier = Modifier.fillMaxWidth(),
-                    leadingButton = {
-                        SplitButtonDefaults.LeadingButton(
-                            onClick = { onLaunchMode(DisplayMode.NATIVE_MIRROR) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                Icons.Rounded.PhoneAndroid,
-                                contentDescription = null,
-                                modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize)
-                            )
-                            Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-                            Text(s.chipMirror, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    },
-                    trailingButton = {
-                        SplitButtonDefaults.TrailingButton(
-                            checked = mirrorMenuExpanded,
-                            onCheckedChange = { mirrorMenuExpanded = it }
-                        ) {
-                            Icon(
-                                Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = s.optionsDesc,
-                                modifier = Modifier
-                                    .size(SplitButtonDefaults.TrailingIconSize)
-                                    .graphicsLayer { rotationZ = arrowRotation }
-                            )
-                        }
+                ExpressiveSplitButton(
+                    label = s.chipMirror,
+                    menuExpanded = mirrorMenuExpanded,
+                    onPrimaryClick = { onLaunchMode(DisplayMode.NATIVE_MIRROR) },
+                    onToggleMenu = { mirrorMenuExpanded = it },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.PhoneAndroid,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 )
                 DropdownMenu(
@@ -1377,26 +1352,14 @@ private fun QuickOptionsPanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ButtonGroup(
-                    modifier = Modifier.weight(1f),
-                    overflowIndicator = {}
-                ) {
-                    clickableItem(
-                        onClick = onOpenClipboard,
-                        label = s.clipboardLabel,
-                        weight = 1f
-                    )
-                    clickableItem(
-                        onClick = onOpenSettings,
-                        label = s.settingsLabel,
-                        weight = 1f
-                    )
-                    clickableItem(
-                        onClick = onOpenDevices,
-                        label = s.devicesLabel,
-                        weight = 1f
-                    )
-                }
+                ExpressiveButtonGroup(
+                    items = listOf(
+                        ExpressiveGroupAction(label = s.clipboardLabel, onClick = onOpenClipboard),
+                        ExpressiveGroupAction(label = s.settingsLabel, onClick = onOpenSettings),
+                        ExpressiveGroupAction(label = s.devicesLabel, onClick = onOpenDevices)
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
                 FilledTonalIconButton(
                     onClick = onDisconnect,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -1540,7 +1503,6 @@ private fun CompactClipboardPanel(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CompactSettingsPanel(
     state: FoldLinkCoreState,
@@ -1614,23 +1576,20 @@ private fun CompactSettingsPanel(
             }
         }
 
-        ButtonGroup(
-            modifier = Modifier.fillMaxWidth(),
-            overflowIndicator = {}
-        ) {
-            clickableItem(
-                onClick = onRefreshApps,
-                label = s.reloadApps,
-                icon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                weight = 1f
+        ExpressiveButtonGroup(
+            items = listOf(
+                ExpressiveGroupAction(
+                    label = s.reloadApps,
+                    icon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    onClick = onRefreshApps
+                ),
+                ExpressiveGroupAction(
+                    label = s.devicesLabel,
+                    icon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    onClick = onOpenDevices
+                )
             )
-            clickableItem(
-                onClick = onOpenDevices,
-                label = s.devicesLabel,
-                icon = { Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                weight = 1f
-            )
-        }
+        )
 
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -1870,34 +1829,20 @@ private fun CompactSettingsPanel(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(s.maxFpsLabel, color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
-                ButtonGroup(
-                    modifier = Modifier.fillMaxWidth(),
-                    overflowIndicator = {}
-                ) {
-                    listOf(30, 60, 90, 120).forEach { fps ->
-                        toggleableItem(
-                            weight = 1f,
-                            checked = settings.maxFps == fps,
-                            onCheckedChange = { onUpdate { it.copy(maxFps = fps) } },
-                            label = "$fps"
-                        )
-                    }
-                }
+                ExpressiveToggleButtonGroup(
+                    options = listOf(30, 60, 90, 120),
+                    selected = settings.maxFps,
+                    labelOf = { "$it" },
+                    onSelect = { fps -> onUpdate { it.copy(maxFps = fps) } }
+                )
 
                 Text(s.videoCodecLabel, color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
-                ButtonGroup(
-                    modifier = Modifier.fillMaxWidth(),
-                    overflowIndicator = {}
-                ) {
-                    VideoCodecPreference.entries.forEach { c ->
-                        toggleableItem(
-                            weight = 1f,
-                            checked = settings.codec == c,
-                            onCheckedChange = { onUpdate { it.copy(codec = c) } },
-                            label = c.scrcpyName.uppercase()
-                        )
-                    }
-                }
+                ExpressiveToggleButtonGroup(
+                    options = VideoCodecPreference.entries,
+                    selected = settings.codec,
+                    labelOf = { it.scrcpyName.uppercase() },
+                    onSelect = { c -> onUpdate { it.copy(codec = c) } }
+                )
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(s.bitrateLabel, color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
