@@ -84,7 +84,7 @@ class HostKeepAliveService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "FoldLink Background Service",
+                "${getString(R.string.app_name)} Background Service",
                 NotificationManager.IMPORTANCE_LOW
             )
             nm.createNotificationChannel(ch)
@@ -99,7 +99,7 @@ class HostKeepAliveService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("FoldLink")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText("Ready for background auto-connect")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pi)

@@ -43,6 +43,9 @@ import com.foldlink.app.device.DeviceAppRepository
 import com.foldlink.app.device.DeviceInspector
 import com.foldlink.app.device.DeviceProfile
 import com.foldlink.app.device.DisplayMode
+import com.foldlink.app.update.AppUpdateManager
+import com.foldlink.app.update.AppUpdateState
+import com.foldlink.app.update.UpdateStatus
 import com.foldlink.app.device.FoldPosture
 import com.foldlink.app.device.RemoteAppInfo
 import com.foldlink.app.device.RemoteDisplayInfo
@@ -106,7 +109,8 @@ data class FoldLinkCoreState(
     val remoteDisplays: List<RemoteDisplayInfo> = listOf(RemoteDisplayInfo(0, "Display 0")),
     val phoneNotifications: List<PhoneNotification> = emptyList(),
     val phoneNotificationGroups: List<PhoneAppNotifGroup> = emptyList(),
-    val notifAccessState: NotifAccessState = NotifAccessState()
+    val notifAccessState: NotifAccessState = NotifAccessState(),
+    val updateState: AppUpdateState = AppUpdateState()
 )
 
 /**
@@ -126,8 +130,14 @@ class FoldLinkController(private val appContext: Context) {
     val companionClient = CompanionClient()
     val audioBridge = ScrcpyAudioBridge(appContext)
     val notificationSyncManager: PhoneNotificationSyncManager
+    private val appUpdateManager = AppUpdateManager(appContext, settingsPrefs)
 
-    private val _state = MutableStateFlow(FoldLinkCoreState(settings = loadSettings()))
+    private val _state = MutableStateFlow(
+        FoldLinkCoreState(
+            settings = loadSettings(),
+            updateState = appUpdateManager.initialState()
+        )
+    )
     val state: StateFlow<FoldLinkCoreState> = _state.asStateFlow()
 
     @Volatile
@@ -176,6 +186,7 @@ class FoldLinkController(private val appContext: Context) {
     private val connectAttemptSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     private var networkRestartJob: Job? = null
+    private var updateJob: Job? = null
 
     val clipboardSyncManager = ClipboardSyncManager(appContext) { text, paste ->
         activeSessions.forEach { session ->
@@ -2091,6 +2102,67 @@ class FoldLinkController(private val appContext: Context) {
             .putString("app_language", s.languageCode)
             .apply()
     }
+
+    fun checkForUpdates() {
+        val currentStatus = _state.value.updateState.status
+        if (currentStatus == UpdateStatus.CHECKING || currentStatus == UpdateStatus.DOWNLOADING) return
+        updateJob?.cancel()
+        updateJob = scope.launch {
+            _state.update {
+                it.copy(
+                    updateState = it.updateState.copy(
+                        status = UpdateStatus.CHECKING,
+                        errorMessage = null
+                    )
+                )
+            }
+            val result = appUpdateManager.checkForUpdates()
+            _state.update { it.copy(updateState = result) }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val current = _state.value.updateState
+        if (current.status == UpdateStatus.DOWNLOADING) return
+        updateJob?.cancel()
+        updateJob = scope.launch {
+            val result = appUpdateManager.downloadPendingApk(current) { progressState ->
+                _state.update { it.copy(updateState = progressState) }
+            }
+            _state.update { it.copy(updateState = result) }
+            if (result.status == UpdateStatus.READY_TO_INSTALL && !result.downloadedApkPath.isNullOrBlank()) {
+                val launchStatus = appUpdateManager.launchInstaller(result.downloadedApkPath)
+                _state.update { it.copy(updateState = it.updateState.copy(status = launchStatus)) }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val path = _state.value.updateState.downloadedApkPath ?: return
+        val launchStatus = appUpdateManager.launchInstaller(path)
+        _state.update {
+            it.copy(
+                updateState = it.updateState.copy(
+                    status = launchStatus,
+                    errorMessage = if (launchStatus == UpdateStatus.ERROR) {
+                        "Downloaded APK not found. Please download again."
+                    } else {
+                        null
+                    }
+                )
+            )
+        }
+    }
+
+    fun saveGitHubUpdateToken(token: String) {
+        appUpdateManager.saveToken(token)
+        val hasToken = appUpdateManager.getSavedToken().isNotBlank()
+        _state.update {
+            it.copy(updateState = it.updateState.copy(hasSavedToken = hasToken))
+        }
+    }
+
+    fun getSavedGitHubUpdateToken(): String = appUpdateManager.getSavedToken()
 
     companion object {
         private const val TAG = "FoldLinkController"

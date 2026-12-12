@@ -597,7 +597,7 @@ class PhoneNotificationSyncManager(
         val itemsForPkg = activeMap.values
             .filter { it.pkg == pkg && it.key in shadePostedKeys && !isMediaNotification(it) }
             .sortedByDescending { it.whenMs }
-        if (itemsForPkg.size < 2) {
+        if (itemsForPkg.isEmpty()) {
             if (shadePostedSummaries.remove(pkg)) {
                 shadeAdapter.cancelAppSummary(pkg)
             }
@@ -631,7 +631,7 @@ class PhoneNotificationSyncManager(
     companion object {
         private const val TAG = "PhoneNotifSync"
         const val DISCONNECT_GRACE_MS = 12_000L
-        private const val MAX_SHADE_NOTIFICATIONS = 45
+        private const val MAX_SHADE_NOTIFICATIONS = 44
         private const val PROGRAMMATIC_CANCEL_TTL_MS = 15_000L
 
         const val CHANNEL_NORMAL = "foldlink_phone_normal"

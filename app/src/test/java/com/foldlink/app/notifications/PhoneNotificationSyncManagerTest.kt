@@ -149,8 +149,8 @@ class PhoneNotificationSyncManagerTest {
         assertEquals("fl_app:com.google.android.youtube", PhoneNotificationSyncManager.groupKeyForPackage("com.google.android.youtube"))
         assertFalse(shade.postedChildren.containsKey("wa-summary"))
         assertEquals(2, shade.postedSummaries["com.whatsapp"]?.size)
-        // Single-item app group does NOT post a redundant summary notification
-        assertFalse(shade.postedSummaries.containsKey("com.google.android.youtube"))
+        // Single-item app group also posts its own per-app summary so AOSP GroupHelper never auto-bundles separate apps
+        assertEquals(1, shade.postedSummaries["com.google.android.youtube"]?.size)
 
         // Remove YouTube notification -> WhatsApp stays intact
         manager.handleCompanionEvent(
@@ -163,10 +163,16 @@ class PhoneNotificationSyncManagerTest {
         manager.dismissFromShade("yt-1")
         assertTrue(dismissedKeys.isEmpty())
 
-        // User swipe from shade DOES send NOTIF_DISMISS; 1 remaining item cancels WhatsApp summary
+        // User swipe from shade DOES send NOTIF_DISMISS; 1 remaining item keeps WhatsApp summary with size 1
         manager.dismissFromShade("wa-1")
         assertEquals(listOf("wa-1"), dismissedKeys)
         assertEquals(1, manager.groupedNotifications.value.first().count)
+        assertEquals(1, shade.postedSummaries["com.whatsapp"]?.size)
+
+        // Dismissing the last item cleans up the WhatsApp summary completely
+        manager.dismissFromShade("wa-2")
+        assertEquals(listOf("wa-1", "wa-2"), dismissedKeys)
+        assertTrue(manager.groupedNotifications.value.isEmpty())
         assertFalse(shade.postedSummaries.containsKey("com.whatsapp"))
     }
 

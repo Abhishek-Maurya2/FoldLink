@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
@@ -61,9 +62,11 @@ import androidx.compose.material.icons.rounded.SpeakerPhone
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiProtectedSetup
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +76,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -95,16 +99,19 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.foldlink.app.BuildConfig
+import com.foldlink.app.FoldLinkApplication
 import com.foldlink.app.FoldLinkCoreState
 import com.foldlink.app.R
 import com.foldlink.app.adb.AdbTransportType
@@ -125,6 +132,7 @@ import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import com.foldlink.app.ui.components.NotificationCenterPanel
 import com.foldlink.app.ui.theme.FoldLinkColors
+import com.foldlink.app.update.UpdateStatus
 import com.foldlink.app.util.DiagnosticLogBuffer
 import com.foldlink.app.viewmodel.ConnectionStatus
 import kotlinx.coroutines.Dispatchers
@@ -194,6 +202,8 @@ fun AppCastLauncherScreen(
     onClearBanners: () -> Unit
 ) {
     val s = LocalStrings.current
+    val appContext = LocalContext.current.applicationContext
+    val appController = remember(appContext) { (appContext as? FoldLinkApplication)?.controller }
     var searchQuery by remember { mutableStateOf("") }
     var showSystemApps by remember { mutableStateOf(false) }
     var drawerFilter by remember { mutableStateOf(AppDrawerFilter.ALL) }
@@ -593,6 +603,11 @@ fun AppCastLauncherScreen(
                 },
                 onOpenDevices = { activeOverlay = DrawerOverlayPanel.DEVICES },
                 onCopyDiagnostics = onCopyDiagnostics,
+                onCheckForUpdates = { appController?.checkForUpdates() },
+                onDownloadUpdate = { appController?.downloadAndInstallUpdate() },
+                onInstallUpdate = { appController?.installDownloadedUpdate() },
+                onSaveUpdateToken = { token -> appController?.saveGitHubUpdateToken(token) },
+                getSavedUpdateToken = { appController?.getSavedGitHubUpdateToken().orEmpty() },
                 onUpdate = onUpdateSettings
             )
         }
@@ -1433,12 +1448,20 @@ private fun CompactSettingsPanel(
     onRefreshApps: () -> Unit,
     onOpenDevices: () -> Unit,
     onCopyDiagnostics: () -> String,
+    onCheckForUpdates: () -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onSaveUpdateToken: (String) -> Unit = {},
+    getSavedUpdateToken: () -> String = { "" },
     onUpdate: ((StreamSettings) -> StreamSettings) -> Unit
 ) {
     val s = LocalStrings.current
     val settings = state.settings
     val profile = state.deviceProfile
+    val updateState = state.updateState
     var showLogConsole by remember { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var tokenDraft by remember { mutableStateOf("") }
     var developerTapCount by remember { mutableStateOf(0) }
     val showDeveloperLogs = developerTapCount >= 5
     val diagLines by if (showLogConsole) {
@@ -1528,6 +1551,204 @@ private fun CompactSettingsPanel(
                     Text(state.catalogDiagnostic, color = FoldLinkColors.TextSecondary, fontSize = 10.5.sp)
                 }
             }
+        }
+
+        // In-App Update Card
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = FoldLinkColors.SurfaceCard,
+            border = BorderStroke(1.dp, FoldLinkColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = FoldLinkColors.PrimaryCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "v${updateState.currentVersion.ifBlank { BuildConfig.VERSION_NAME }}",
+                            color = FoldLinkColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (updateState.hasSavedToken) {
+                            Text(
+                                text = "• ${s.updateTokenSaved}",
+                                color = FoldLinkColors.SuccessGreen,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            tokenDraft = getSavedUpdateToken()
+                            showTokenDialog = true
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Key,
+                            contentDescription = s.updateTokenTitle,
+                            tint = if (updateState.hasSavedToken) FoldLinkColors.PrimaryCyan else FoldLinkColors.TextSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                when (updateState.status) {
+                    UpdateStatus.IDLE -> {
+                        OutlinedButton(onClick = onCheckForUpdates, modifier = Modifier.fillMaxWidth()) {
+                            Text(s.checkForUpdates, fontSize = 12.sp)
+                        }
+                    }
+                    UpdateStatus.CHECKING -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(s.checkingForUpdates, color = FoldLinkColors.TextSecondary, fontSize = 11.5.sp)
+                        }
+                    }
+                    UpdateStatus.UP_TO_DATE -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${s.upToDateLabel} (${updateState.latestVersion ?: "v${BuildConfig.VERSION_NAME}"})",
+                                color = FoldLinkColors.SuccessGreen,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            TextButton(onClick = onCheckForUpdates) {
+                                Text(s.checkForUpdates, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    UpdateStatus.UPDATE_AVAILABLE -> {
+                        Text(
+                            text = "${s.updateAvailablePrefix} ${updateState.latestVersion.orEmpty()}",
+                            color = FoldLinkColors.PrimaryCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (updateState.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = updateState.releaseNotes.trim(),
+                                color = FoldLinkColors.TextSecondary,
+                                fontSize = 10.5.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(onClick = onDownloadUpdate, modifier = Modifier.fillMaxWidth()) {
+                            Text(s.downloadAndInstall, fontSize = 12.sp)
+                        }
+                    }
+                    UpdateStatus.DOWNLOADING -> {
+                        Text(
+                            text = "${s.downloadingUpdatePrefix} ${updateState.downloadProgressPercent}%",
+                            color = FoldLinkColors.PrimaryCyan,
+                            fontSize = 11.5.sp
+                        )
+                        LinearProgressIndicator(
+                            progress = { (updateState.downloadProgressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    UpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                        Text(
+                            text = s.installPermissionHint,
+                            color = FoldLinkColors.FoldGold,
+                            fontSize = 11.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = onInstallUpdate, modifier = Modifier.weight(1f)) {
+                                Text(s.openInstallSettings, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Button(onClick = onInstallUpdate, modifier = Modifier.weight(1f)) {
+                                Text(s.installApkLabel, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    UpdateStatus.READY_TO_INSTALL -> {
+                        Button(onClick = onInstallUpdate, modifier = Modifier.fillMaxWidth()) {
+                            Text(s.installApkLabel, fontSize = 12.sp)
+                        }
+                    }
+                    UpdateStatus.ERROR -> {
+                        Text(
+                            text = updateState.errorMessage ?: "Update error",
+                            color = FoldLinkColors.DangerRed,
+                            fontSize = 11.sp
+                        )
+                        OutlinedButton(onClick = onCheckForUpdates, modifier = Modifier.fillMaxWidth()) {
+                            Text(s.retryAction, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showTokenDialog) {
+            AlertDialog(
+                onDismissRequest = { showTokenDialog = false },
+                title = { Text(s.updateTokenTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(s.updateTokenHint, fontSize = 11.5.sp, color = FoldLinkColors.TextSecondary)
+                        OutlinedTextField(
+                            value = tokenDraft,
+                            onValueChange = { tokenDraft = it },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            placeholder = { Text("ghp_... / github_pat_...", fontSize = 12.sp) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onSaveUpdateToken(tokenDraft)
+                            showTokenDialog = false
+                        }
+                    ) {
+                        Text(s.saveAction)
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (updateState.hasSavedToken) {
+                            TextButton(
+                                onClick = {
+                                    tokenDraft = ""
+                                    onSaveUpdateToken("")
+                                    showTokenDialog = false
+                                }
+                            ) {
+                                Text(s.clearTokenAction, color = FoldLinkColors.DangerRed)
+                            }
+                        }
+                        TextButton(onClick = { showTokenDialog = false }) {
+                            Text(s.cancelAction)
+                        }
+                    }
+                }
+            )
         }
 
         HorizontalDivider(color = FoldLinkColors.BorderSubtle)
