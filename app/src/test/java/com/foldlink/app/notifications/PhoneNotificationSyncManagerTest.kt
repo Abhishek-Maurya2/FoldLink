@@ -314,13 +314,13 @@ class PhoneNotificationSyncManagerTest {
         )
         assertEquals(null, shade.postedChildren["sp-1"]?.first?.media?.artB64)
 
-        // Posting a single non-media notification does not post a summary (< 2 items)
+        // Posting a single non-media notification posts its own per-app summary (preventing cross-app bundling), still excluding media
         manager.handleCompanionEvent(
             CompanionNotifEvent.Post(
                 sampleNotif("sp-alert", "com.spotify.music", "Spotify", kind = PhoneNotifKind.NORMAL)
             )
         )
-        assertFalse(shade.postedSummaries.containsKey("com.spotify.music"))
+        assertEquals(listOf("sp-alert"), shade.postedSummaries["com.spotify.music"]?.map { it.key })
 
         // Media control forwarding
         manager.triggerMediaControl("sp-1", PhoneNotificationSyncManager.MEDIA_ACTION_SEEK, 60_000L)
