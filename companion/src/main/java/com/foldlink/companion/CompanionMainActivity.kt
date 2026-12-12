@@ -27,12 +27,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -78,6 +84,7 @@ class CompanionMainActivity : ComponentActivity() {
         if (!userStoppedService) {
             startBridgeService()
         }
+        val updateManager = CompanionUpdateManager(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -97,6 +104,8 @@ class CompanionMainActivity : ComponentActivity() {
                     mutableStateOf(FoldLinkNotificationListener.isLocalSyncEnabled(this))
                 }
                 val ip = remember(tick) { getLocalIpv4(s.wifiNotDetected) }
+                val uiScope = rememberCoroutineScope()
+                var updateState by remember { mutableStateOf(updateManager.initialState()) }
 
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.ui.platform.LocalLayoutDirection provides
@@ -146,6 +155,43 @@ class CompanionMainActivity : ComponentActivity() {
                                 startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                             } catch (_: Exception) {
                             }
+                        },
+                        updateState = updateState,
+                        savedToken = updateManager.getSavedToken(),
+                        onCheckUpdates = {
+                            if (updateState.status != CompanionUpdateStatus.CHECKING &&
+                                updateState.status != CompanionUpdateStatus.DOWNLOADING
+                            ) {
+                                updateState = updateState.copy(status = CompanionUpdateStatus.CHECKING, errorMessage = null)
+                                uiScope.launch {
+                                    updateState = updateManager.checkForUpdates()
+                                }
+                            }
+                        },
+                        onDownloadAndInstall = {
+                            if (updateState.status != CompanionUpdateStatus.DOWNLOADING) {
+                                uiScope.launch {
+                                    val result = updateManager.downloadPendingApk(updateState) { progress ->
+                                        updateState = progress
+                                    }
+                                    updateState = result
+                                    if (result.status == CompanionUpdateStatus.READY_TO_INSTALL && result.downloadedApkPath != null) {
+                                        val nextStatus = updateManager.launchInstaller(result.downloadedApkPath)
+                                        updateState = result.copy(status = nextStatus)
+                                    }
+                                }
+                            }
+                        },
+                        onInstallDownloaded = {
+                            val path = updateState.downloadedApkPath
+                            if (path != null) {
+                                val nextStatus = updateManager.launchInstaller(path)
+                                updateState = updateState.copy(status = nextStatus)
+                            }
+                        },
+                        onSaveUpdateToken = { token ->
+                            updateManager.saveToken(token)
+                            updateState = updateState.copy(hasSavedToken = token.trim().isNotBlank())
                         }
                     )
                 }
@@ -292,8 +338,16 @@ private fun CompanionUi(
     onOpenUsageSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onToggleNotifSync: (Boolean) -> Unit,
-    onOpenDevOptions: () -> Unit
+    onOpenDevOptions: () -> Unit,
+    updateState: CompanionUpdateState,
+    savedToken: String,
+    onCheckUpdates: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onSaveUpdateToken: (String) -> Unit
 ) {
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var tokenDraft by remember(savedToken) { mutableStateOf(savedToken) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -378,6 +432,111 @@ private fun CompanionUi(
                 }
             }
         }
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF1C2029),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("App Update", color = Color(0xFFE8EAED), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("v${updateState.currentVersion}", color = Color(0xFF8AB4F8), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                val statusText = when (updateState.status) {
+                    CompanionUpdateStatus.IDLE -> "Check GitHub Releases for Companion updates."
+                    CompanionUpdateStatus.CHECKING -> "Checking for updates..."
+                    CompanionUpdateStatus.UP_TO_DATE -> "You are up to date (${updateState.latestVersion ?: "v${updateState.currentVersion}"})."
+                    CompanionUpdateStatus.UPDATE_AVAILABLE -> "Update available: ${updateState.latestVersion}"
+                    CompanionUpdateStatus.DOWNLOADING -> "Downloading update: ${updateState.downloadProgressPercent}%"
+                    CompanionUpdateStatus.READY_TO_INSTALL -> "Update downloaded and ready to install."
+                    CompanionUpdateStatus.NEEDS_INSTALL_PERMISSION -> "Allow \"Install unknown apps\" permission, then tap Install."
+                    CompanionUpdateStatus.ERROR -> updateState.errorMessage ?: "Update failed."
+                }
+                Text(
+                    statusText,
+                    color = if (updateState.status == CompanionUpdateStatus.ERROR) Color(0xFFF28B82) else Color(0xFF9AA0A6),
+                    fontSize = 12.sp
+                )
+                if (updateState.status == CompanionUpdateStatus.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { (updateState.downloadProgressPercent.coerceIn(0, 100)) / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when (updateState.status) {
+                        CompanionUpdateStatus.UPDATE_AVAILABLE -> {
+                            Button(onClick = onDownloadAndInstall) {
+                                Text("Download & Install")
+                            }
+                        }
+                        CompanionUpdateStatus.READY_TO_INSTALL,
+                        CompanionUpdateStatus.NEEDS_INSTALL_PERMISSION -> {
+                            Button(onClick = onInstallDownloaded) {
+                                Text("Install")
+                            }
+                        }
+                        else -> {
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                enabled = updateState.status != CompanionUpdateStatus.CHECKING &&
+                                    updateState.status != CompanionUpdateStatus.DOWNLOADING
+                            ) {
+                                Text("Check for Updates")
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { showTokenDialog = true }) {
+                        Text(if (updateState.hasSavedToken) "Token Saved" else "GitHub Token")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTokenDialog) {
+        AlertDialog(
+            onDismissRequest = { showTokenDialog = false },
+            title = { Text("GitHub PAT (Optional)") },
+            text = {
+                OutlinedTextField(
+                    value = tokenDraft,
+                    onValueChange = { tokenDraft = it },
+                    label = { Text("Personal Access Token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveUpdateToken(tokenDraft)
+                    showTokenDialog = false
+                }) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (updateState.hasSavedToken) {
+                        TextButton(onClick = {
+                            tokenDraft = ""
+                            onSaveUpdateToken("")
+                            showTokenDialog = false
+                        }) {
+                            Text("Clear", color = Color(0xFFF28B82))
+                        }
+                    }
+                    TextButton(onClick = { showTokenDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
     }
 }
 
