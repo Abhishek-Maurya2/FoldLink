@@ -652,7 +652,7 @@ class FoldLinkController(private val appContext: Context) {
                             backoffTracker.resetTransientBackoffs()
                             val client = activeAdbClient
                             if (client != null &&
-                                client.transportType == AdbTransportType.WIFI &&
+                                client.transportType != AdbTransportType.USB &&
                                 _state.value.connectionStatus == ConnectionStatus.CONNECTED &&
                                 !userRequestedDisconnect
                             ) {
@@ -678,7 +678,7 @@ class FoldLinkController(private val appContext: Context) {
                 when (_state.value.connectionStatus) {
                     ConnectionStatus.CONNECTED -> {
                         val client = activeAdbClient
-                        if (client != null && client.transportType == AdbTransportType.WIFI) {
+                        if (client != null && client.transportType != AdbTransportType.USB) {
                             if (!probeAdbClientAlive(client, 2_500L)) {
                                 handleUnexpectedConnectionLoss(client, "Network changed and ADB unreachable")
                             }
