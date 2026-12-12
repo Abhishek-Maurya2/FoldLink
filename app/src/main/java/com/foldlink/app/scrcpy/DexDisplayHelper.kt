@@ -80,16 +80,20 @@ object DexDisplayHelper {
                 }
                 currentBlockId = GET_DISPLAYS_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
                 blockBuf.append(trimmed).append('\n')
-            } else if (trimmed.startsWith("DisplayDeviceInfo{") || trimmed.startsWith("mDisplayId=")) {
+            } else if (trimmed.startsWith("mDisplayId=")) {
                 if (blockBuf.isNotEmpty() && currentBlockId != null) {
                     evaluateChunk(blockBuf.toString(), currentBlockId)
                     blockBuf.clear()
                 }
-                val id = GET_DISPLAYS_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
-                if (trimmed.startsWith("DisplayDeviceInfo{")) {
-                    currentBlockId = id
-                } else if (id != null) {
-                    currentBlockId = id
+                currentBlockId = GET_DISPLAYS_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+                blockBuf.append(trimmed).append('\n')
+            } else if (trimmed.startsWith("DisplayDeviceInfo{")) {
+                if (blockBuf.contains("DisplayDeviceInfo{")) {
+                    if (currentBlockId != null) {
+                        evaluateChunk(blockBuf.toString(), currentBlockId)
+                    }
+                    blockBuf.clear()
+                    currentBlockId = GET_DISPLAYS_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
                 }
                 blockBuf.append(trimmed).append('\n')
             } else {
