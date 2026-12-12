@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onSendNotifAction = controller::sendInAppNotifAction,
+                        onMediaControl = controller::sendInAppMediaControl,
                         onDismissNotification = controller::dismissInAppNotification,
                         onRefreshNotifications = controller::requestNotifSyncRefresh,
                         onCopyDiagnostics = controller::copyDiagnosticsToClipboard,

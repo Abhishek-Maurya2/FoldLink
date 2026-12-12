@@ -194,6 +194,9 @@ class FoldLinkController(private val appContext: Context) {
             onRequestSync = {
                 companionClient.sendNotifSyncRequest()
             },
+            onMediaControl = { key, action, positionMs ->
+                companionClient.sendNotifMediaControl(key, action, positionMs)
+            },
             scope = scope
         )
         notificationSyncManager.updateSyncSettings(
@@ -1354,6 +1357,10 @@ class FoldLinkController(private val appContext: Context) {
         notificationSyncManager.triggerActionFromShade(key, actionIndex, replyText)
     }
 
+    fun onShadeMediaControl(key: String, action: String, positionMs: Long? = null) {
+        notificationSyncManager.triggerMediaControl(key, action, positionMs)
+    }
+
     fun onShadeNotifDismissed(key: String) {
         notificationSyncManager.dismissFromShade(key)
     }
@@ -1364,6 +1371,14 @@ class FoldLinkController(private val appContext: Context) {
 
     fun sendInAppNotifAction(key: String, actionIndex: Int, replyText: String? = null) {
         notificationSyncManager.triggerActionFromShade(key, actionIndex, replyText)
+    }
+
+    fun sendInAppMediaControl(key: String, action: String, positionMs: Long? = null) {
+        notificationSyncManager.triggerMediaControl(key, action, positionMs)
+    }
+
+    fun onDestroy() {
+        notificationSyncManager.onDestroy()
     }
 
     fun dismissInAppNotification(key: String) {

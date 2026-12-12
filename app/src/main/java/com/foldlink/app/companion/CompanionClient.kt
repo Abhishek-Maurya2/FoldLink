@@ -52,7 +52,21 @@ enum class PhoneNotifKind {
 data class NotifMessageEntry(
     val sender: String,
     val text: String,
-    val timeMs: Long
+    val timeMs: Long,
+    val senderIconB64: String? = null
+)
+
+data class PhoneMediaMetadata(
+    val title: String = "",
+    val artist: String = "",
+    val album: String? = null,
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val positionAgeMs: Long = 0L,
+    val playbackState: Int = 0,
+    val playbackSpeed: Float = 1f,
+    val actionsMask: Long = 0L,
+    val artB64: String? = null
 )
 
 data class NotifProgress(
@@ -106,7 +120,9 @@ data class PhoneNotification(
     val smallIconB64: String? = null,
     val largeIconB64: String? = null,
     val bigPicB64: String? = null,
-    val actions: List<NotifAction> = emptyList()
+    val actions: List<NotifAction> = emptyList(),
+    val smallIconIsMask: Boolean = false,
+    val media: PhoneMediaMetadata? = null
 )
 
 data class NotifAppIcon(
@@ -339,6 +355,10 @@ class CompanionClient {
                 put("displayId", displayId)
             }
         })
+    }
+
+    fun sendNotifMediaControl(key: String, action: String, positionMs: Long? = null) {
+        sendCommand(buildNotifMediaControlCommand(key, action, positionMs))
     }
 
     private fun runLoop(host: String, port: Int) {
@@ -631,7 +651,8 @@ class CompanionClient {
                             NotifMessageEntry(
                                 sender = m.optString("sender", ""),
                                 text = m.optString("text", ""),
-                                timeMs = m.optLong("timeMs", 0L)
+                                timeMs = m.optLong("timeMs", 0L),
+                                senderIconB64 = m.optNullableString("senderIconB64")
                             )
                         )
                     }
@@ -692,6 +713,24 @@ class CompanionClient {
                 }
             }
 
+            val mediaObj = obj.optJSONObject("media")
+            val media = if (mediaObj != null) {
+                PhoneMediaMetadata(
+                    title = mediaObj.optString("title", ""),
+                    artist = mediaObj.optString("artist", ""),
+                    album = mediaObj.optNullableString("album"),
+                    durationMs = mediaObj.optLong("durationMs", 0L),
+                    positionMs = mediaObj.optLong("positionMs", 0L),
+                    positionAgeMs = mediaObj.optLong("positionAgeMs", 0L).coerceAtLeast(0L),
+                    playbackState = mediaObj.optInt("playbackState", 0),
+                    playbackSpeed = mediaObj.optDouble("playbackSpeed", 1.0).toFloat(),
+                    actionsMask = mediaObj.optLong("actionsMask", 0L),
+                    artB64 = mediaObj.optNullableString("artB64")
+                )
+            } else {
+                null
+            }
+
             return PhoneNotification(
                 key = key,
                 pkg = pkg,
@@ -722,8 +761,25 @@ class CompanionClient {
                 smallIconB64 = obj.optNullableString("smallIconB64"),
                 largeIconB64 = obj.optNullableString("largeIconB64"),
                 bigPicB64 = obj.optNullableString("bigPicB64"),
-                actions = actions
+                actions = actions,
+                smallIconIsMask = obj.optBoolean("smallIconIsMask", false),
+                media = media
             )
+        }
+
+        fun buildNotifMediaControlCommand(
+            key: String,
+            action: String,
+            positionMs: Long? = null
+        ): JSONObject {
+            return JSONObject().apply {
+                put("cmd", "NOTIF_MEDIA_CONTROL")
+                put("key", key)
+                put("action", action)
+                if (positionMs != null) {
+                    put("positionMs", positionMs)
+                }
+            }
         }
 
         private fun JSONObject.optNullableString(key: String): String? {

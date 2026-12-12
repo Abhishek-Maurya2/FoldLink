@@ -850,6 +850,33 @@ class CompanionBridgeService : Service() {
                         if (!ok && !err.isNullOrBlank()) put("err", err)
                     }.toString())
                 }
+
+                "NOTIF_MEDIA_CONTROL" -> {
+                    val key = req.optString("key")
+                    val action = req.optString("action")
+                    val positionMs = if (req.has("positionMs") && !req.isNull("positionMs")) {
+                        req.optLong("positionMs")
+                    } else {
+                        null
+                    }
+                    if (key.isBlank() || action.isBlank()) {
+                        sendLine(JSONObject().apply {
+                            put("type", "NOTIF_ACTION_RESULT")
+                            put("key", key)
+                            put("ok", false)
+                            put("err", "Invalid media control parameters")
+                        }.toString())
+                    } else {
+                        FoldLinkNotificationListener.executeMediaControl(key, action, positionMs) { ok, err ->
+                            sendLine(JSONObject().apply {
+                                put("type", "NOTIF_ACTION_RESULT")
+                                put("key", key)
+                                put("ok", ok)
+                                if (!ok && !err.isNullOrBlank()) put("err", err)
+                            }.toString())
+                        }
+                    }
+                }
             }
         }
 

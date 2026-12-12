@@ -2,6 +2,7 @@ package com.foldlink.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.session.PlaybackState
 import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -36,7 +37,11 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,6 +77,7 @@ import com.foldlink.app.companion.PhoneNotifKind
 import com.foldlink.app.companion.PhoneNotification
 import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.notifications.PhoneAppNotifGroup
+import com.foldlink.app.notifications.PhoneNotificationSyncManager
 import com.foldlink.app.ui.screens.AppMonogramBadge
 import com.foldlink.app.ui.theme.FoldLinkColors
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +99,7 @@ fun NotificationCenterPanel(
     onSendAction: (key: String, actionIndex: Int, replyText: String?) -> Unit,
     onDismissNotification: (key: String) -> Unit,
     onRefreshNotifications: () -> Unit,
+    onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val s = LocalStrings.current
@@ -252,7 +259,8 @@ fun NotificationCenterPanel(
                         loadNotifAppIconBitmap = loadNotifAppIconBitmap,
                         onOpenNotification = onOpenNotification,
                         onSendAction = onSendAction,
-                        onDismissNotification = onDismissNotification
+                        onDismissNotification = onDismissNotification,
+                        onMediaControl = onMediaControl
                     )
                 }
             }
@@ -268,7 +276,8 @@ private fun PhoneAppNotificationGroupCard(
     loadNotifAppIconBitmap: (String) -> Bitmap?,
     onOpenNotification: (PhoneNotification) -> Unit,
     onSendAction: (key: String, actionIndex: Int, replyText: String?) -> Unit,
-    onDismissNotification: (key: String) -> Unit
+    onDismissNotification: (key: String) -> Unit,
+    onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> }
 ) {
     val appBmp by produceState<Bitmap?>(initialValue = null, key1 = group.pkg, key2 = group.count) {
         value = withContext(Dispatchers.IO) {
@@ -354,7 +363,8 @@ private fun PhoneAppNotificationGroupCard(
                             notif = notif,
                             onOpen = { onOpenNotification(notif) },
                             onSendAction = { idx, reply -> onSendAction(notif.key, idx, reply) },
-                            onDismiss = { onDismissNotification(notif.key) }
+                            onDismiss = { onDismissNotification(notif.key) },
+                            onMediaControl = { action, pos -> onMediaControl(notif.key, action, pos) }
                         )
                     }
                 }
@@ -368,11 +378,18 @@ private fun PhoneNotificationItemCard(
     notif: PhoneNotification,
     onOpen: () -> Unit,
     onSendAction: (actionIndex: Int, replyText: String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onMediaControl: (action: String, positionMs: Long?) -> Unit = { _, _ -> }
 ) {
     val s = LocalStrings.current
-    val avatarBmp by produceState<Bitmap?>(initialValue = null, key1 = notif.key, key2 = notif.largeIconB64) {
-        value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(notif.largeIconB64) }
+    val media = notif.media
+    val effectiveAvatarB64 = remember(notif.key, media?.artB64, notif.largeIconB64, notif.messages) {
+        media?.artB64
+            ?: notif.largeIconB64
+            ?: notif.messages.lastOrNull { it.sender != "Me" && !it.senderIconB64.isNullOrBlank() }?.senderIconB64
+    }
+    val avatarBmp by produceState<Bitmap?>(initialValue = null, key1 = notif.key, key2 = effectiveAvatarB64) {
+        value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(effectiveAvatarB64) }
     }
     val bigPicBmp by produceState<Bitmap?>(initialValue = null, key1 = notif.key, key2 = notif.bigPicB64) {
         value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(notif.bigPicB64) }
@@ -481,8 +498,8 @@ private fun PhoneNotificationItemCard(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
+                            .size(if (media != null) 42.dp else 34.dp)
+                            .clip(if (media != null) RoundedCornerShape(8.dp) else CircleShape)
                     )
                 }
 
@@ -490,9 +507,12 @@ private fun PhoneNotificationItemCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    val heading = notif.conversationTitle?.takeIf { it.isNotBlank() }
-                        ?: notif.title.takeIf { it.isNotBlank() }
-                        ?: notif.appName
+                    val heading = when {
+                        media != null && media.title.isNotBlank() -> media.title
+                        !notif.conversationTitle.isNullOrBlank() -> notif.conversationTitle
+                        notif.title.isNotBlank() -> notif.title
+                        else -> notif.appName
+                    }
                     Text(
                         text = heading,
                         color = FoldLinkColors.TextPrimary,
@@ -503,6 +523,22 @@ private fun PhoneNotificationItemCard(
                     )
 
                     when {
+                        media != null -> {
+                            val mediaSubtitle = listOfNotNull(
+                                media.artist.takeIf { it.isNotBlank() },
+                                media.album?.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ").ifBlank { notif.text }
+                            if (mediaSubtitle.isNotBlank()) {
+                                Text(
+                                    text = mediaSubtitle,
+                                    color = FoldLinkColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
                         notif.messages.isNotEmpty() -> {
                             notif.messages.takeLast(4).forEach { msg ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -595,8 +631,98 @@ private fun PhoneNotificationItemCard(
                 }
             }
 
+            // Media playback progress + transport controls
+            if (media != null) {
+                if (media.durationMs > 0L) {
+                    val frac = (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        LinearProgressIndicator(
+                            progress = { frac },
+                            color = FoldLinkColors.SamsungBlue,
+                            trackColor = FoldLinkColors.SurfaceCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = formatMediaDuration(media.positionMs),
+                                color = FoldLinkColors.TextSecondary,
+                                fontSize = 9.5.sp
+                            )
+                            Text(
+                                text = formatMediaDuration(media.durationMs),
+                                color = FoldLinkColors.TextSecondary,
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+                }
+                val isPlaying = media.playbackState == PlaybackState.STATE_PLAYING ||
+                    media.playbackState == PlaybackState.STATE_BUFFERING
+                val canPrev = media.actionsMask == 0L || (media.actionsMask and PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L
+                val canNext = media.actionsMask == 0L || (media.actionsMask and PlaybackState.ACTION_SKIP_TO_NEXT) != 0L
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        enabled = canPrev,
+                        onClick = { onMediaControl(PhoneNotificationSyncManager.MEDIA_ACTION_PREVIOUS, null) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipPrevious,
+                            contentDescription = "Previous",
+                            tint = if (canPrev) FoldLinkColors.TextPrimary else FoldLinkColors.TextSecondary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = FoldLinkColors.SamsungBlue.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                onMediaControl(
+                                    if (isPlaying) PhoneNotificationSyncManager.MEDIA_ACTION_PAUSE
+                                    else PhoneNotificationSyncManager.MEDIA_ACTION_PLAY,
+                                    null
+                                )
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = FoldLinkColors.SamsungBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        enabled = canNext,
+                        onClick = { onMediaControl(PhoneNotificationSyncManager.MEDIA_ACTION_NEXT, null) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipNext,
+                            contentDescription = "Next",
+                            tint = if (canNext) FoldLinkColors.TextPrimary else FoldLinkColors.TextSecondary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
             // Action buttons + Inline reply trigger
-            if (buttonActions.isNotEmpty() || replyAction != null) {
+            if (media == null && (buttonActions.isNotEmpty() || replyAction != null)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -764,6 +890,18 @@ private fun formatNotifTime(whenMs: Long): String {
         DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(whenMs))
     } catch (_: Exception) {
         ""
+    }
+}
+
+private fun formatMediaDuration(durationMs: Long): String {
+    val totalSec = (durationMs.coerceAtLeast(0L) / 1000L).toInt()
+    val hrs = totalSec / 3600
+    val mins = (totalSec % 3600) / 60
+    val secs = totalSec % 60
+    return if (hrs > 0) {
+        String.format("%d:%02d:%02d", hrs, mins, secs)
+    } else {
+        String.format("%d:%02d", mins, secs)
     }
 }
 

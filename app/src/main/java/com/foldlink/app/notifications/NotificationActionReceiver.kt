@@ -30,6 +30,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 controller.onShadeNotifAction(key, actionIndex, replyText)
             }
 
+            ACTION_NOTIF_MEDIA_CONTROL -> {
+                val key = intent.getStringExtra(EXTRA_KEY)?.takeIf { it.isNotBlank() } ?: return
+                val mediaAction = intent.getStringExtra(EXTRA_MEDIA_ACTION)?.takeIf { it.isNotBlank() } ?: return
+                val positionMs = if (intent.hasExtra(EXTRA_MEDIA_POSITION_MS)) {
+                    intent.getLongExtra(EXTRA_MEDIA_POSITION_MS, 0L)
+                } else {
+                    null
+                }
+                controller.onShadeMediaControl(key, mediaAction, positionMs)
+            }
+
             ACTION_NOTIF_DISMISSED -> {
                 val key = intent.getStringExtra(EXTRA_KEY)?.takeIf { it.isNotBlank() } ?: return
                 controller.onShadeNotifDismissed(key)
@@ -44,6 +55,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_NOTIF_ACTION = "com.foldlink.app.ACTION_NOTIF_ACTION"
+        const val ACTION_NOTIF_MEDIA_CONTROL = "com.foldlink.app.ACTION_NOTIF_MEDIA_CONTROL"
         const val ACTION_NOTIF_DISMISSED = "com.foldlink.app.ACTION_NOTIF_DISMISSED"
         const val ACTION_NOTIF_DISMISS_APP = "com.foldlink.app.ACTION_NOTIF_DISMISS_APP"
 
@@ -51,5 +63,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_ACTION_INDEX = "extra_action_index"
         const val EXTRA_RESULT_KEY = "extra_result_key"
         const val EXTRA_PKG = "extra_pkg"
+        const val EXTRA_MEDIA_ACTION = "extra_media_action"
+        const val EXTRA_MEDIA_POSITION_MS = "extra_media_position_ms"
     }
 }

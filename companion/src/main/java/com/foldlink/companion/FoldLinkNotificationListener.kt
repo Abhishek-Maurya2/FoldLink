@@ -12,26 +12,43 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcelable
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionHandler
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -64,14 +81,57 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val senderIcon: Icon?
     )
 
+    private data class SmallIconResult(
+        val b64: String?,
+        val isMask: Boolean
+    )
+
+    private data class MediaArtResult(
+        val b64: String?,
+        val hash: String
+    )
+
+    private data class ExtractedMedia(
+        val title: String,
+        val artist: String,
+        val album: String?,
+        val durationMs: Long,
+        val positionMs: Long,
+        val positionAgeMs: Long,
+        val playbackState: Int,
+        val playbackSpeed: Float,
+        val actionsMask: Long,
+        val artB64: String?,
+        val artHash: String,
+        val lastPositionUpdateElapsedMs: Long
+    )
+
+    private class TrackedMedia(
+        val token: MediaSession.Token,
+        val controller: MediaController,
+        val callback: MediaController.Callback,
+        @Volatile var lastSbn: StatusBarNotification,
+        @Volatile var lastRankingMap: RankingMap?,
+        @Volatile var lastState: Int = PlaybackState.STATE_NONE,
+        @Volatile var lastSpeed: Float = 0f,
+        @Volatile var lastActionsMask: Long = 0L,
+        @Volatile var lastPositionMs: Long = 0L,
+        @Volatile var lastPositionUpdateElapsedMs: Long = 0L
+    )
+
     @Volatile
     private var isBound = false
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val actionsCache = ConcurrentHashMap<String, List<Notification.Action>>()
     private val contentIntentsCache = ConcurrentHashMap<String, PendingIntent>()
     private val postedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val progressThrottleMap = ConcurrentHashMap<String, ProgressSnapshot>()
     private val mediaDedupeMap = ConcurrentHashMap<String, String>()
+    private val mediaArtHashMap = ConcurrentHashMap<String, String>()
+    private val mediaControllers = ConcurrentHashMap<String, TrackedMedia>()
+    private val destroyedMediaTokens = Collections.newSetFromMap(ConcurrentHashMap<MediaSession.Token, Boolean>())
+    private val smallIconResCache = LruCache<String, SmallIconResult>(SMALL_ICON_CACHE_SIZE)
 
     private class PostedTask(private val block: () -> Unit) : Runnable {
         override fun run() = block()
@@ -83,7 +143,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         0L,
         TimeUnit.MILLISECONDS,
         LinkedBlockingQueue(EXECUTOR_QUEUE_CAPACITY),
-        { r -> Thread(r, "FoldLinkCompanion-Notif").apply { isDaemon = true } },
+        { r -> Thread(r, NOTIF_EXECUTOR_THREAD_NAME).apply { isDaemon = true } },
         RejectedExecutionHandler { r, executor ->
             if (!executor.isShutdown) {
                 val oldestPost = executor.queue.firstOrNull { it is PostedTask }
@@ -245,6 +305,108 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
     }
 
+    fun executeMediaControl(
+        key: String,
+        action: String,
+        positionMs: Long?
+    ): Pair<Boolean, String?> {
+        if (Thread.currentThread().name == NOTIF_EXECUTOR_THREAD_NAME) {
+            return executeMediaControlOnExecutor(key, action, positionMs)
+        }
+        if (notifExecutor.isShutdown) return false to "Notification listener shutting down"
+        val resultRef = AtomicReference<Pair<Boolean, String?>>(false to "Media control timed out")
+        val latch = CountDownLatch(1)
+        try {
+            notifExecutor.execute {
+                try {
+                    resultRef.set(executeMediaControlOnExecutor(key, action, positionMs))
+                } finally {
+                    latch.countDown()
+                }
+            }
+            latch.await(2, TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            return false to "Failed to dispatch media control"
+        }
+        return resultRef.get()
+    }
+
+    fun executeMediaControlAsync(
+        key: String,
+        action: String,
+        positionMs: Long?,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (notifExecutor.isShutdown) {
+            onResult(false, "Notification listener shutting down")
+            return
+        }
+        try {
+            notifExecutor.execute {
+                val (ok, err) = executeMediaControlOnExecutor(key, action, positionMs)
+                onResult(ok, err)
+            }
+        } catch (_: Throwable) {
+            onResult(false, "Failed to dispatch media control")
+        }
+    }
+
+    private fun executeMediaControlOnExecutor(
+        key: String,
+        action: String,
+        positionMs: Long?
+    ): Pair<Boolean, String?> {
+        val tracked = mediaControllers[key]
+            ?: return false to "Media session is no longer active"
+        val ctrl = tracked.controller
+        val tc = ctrl.transportControls
+        return try {
+            when (action.uppercase(Locale.ROOT)) {
+                "PLAY" -> {
+                    tc.play()
+                    true to null
+                }
+                "PAUSE" -> {
+                    tc.pause()
+                    true to null
+                }
+                "PLAY_PAUSE" -> {
+                    val state = ctrl.playbackState?.state ?: PlaybackState.STATE_NONE
+                    if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                        tc.pause()
+                    } else {
+                        tc.play()
+                    }
+                    true to null
+                }
+                "NEXT" -> {
+                    tc.skipToNext()
+                    true to null
+                }
+                "PREVIOUS" -> {
+                    tc.skipToPrevious()
+                    true to null
+                }
+                "STOP" -> {
+                    tc.stop()
+                    true to null
+                }
+                "SEEK" -> {
+                    if (positionMs == null || positionMs < 0L) {
+                        false to "Invalid seek position"
+                    } else {
+                        tc.seekTo(positionMs)
+                        true to null
+                    }
+                }
+                else -> false to "Unsupported media action: $action"
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "executeMediaControl failed for $key ($action): ${t.message}")
+            false to (t.message ?: "Failed to execute media control")
+        }
+    }
+
     private fun buildActivityOptionsBundle(displayId: Int?): Bundle {
         val opts = ActivityOptions.makeBasic()
         if (displayId != null && displayId > 0) {
@@ -280,6 +442,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         postedKeys.clear()
         progressThrottleMap.clear()
         mediaDedupeMap.clear()
+        mediaArtHashMap.clear()
+        destroyedMediaTokens.clear()
+        smallIconResCache.evictAll()
+        val entries = mediaControllers.values.toList()
+        mediaControllers.clear()
+        for (entry in entries) {
+            unregisterMediaController(entry)
+        }
     }
 
     private fun removeCachesForKey(key: String) {
@@ -288,6 +458,15 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         postedKeys.remove(key)
         progressThrottleMap.remove(key)
         mediaDedupeMap.remove(key)
+        mediaArtHashMap.remove(key)
+        mediaControllers.remove(key)?.let { unregisterMediaController(it) }
+    }
+
+    private fun unregisterMediaController(tracked: TrackedMedia) {
+        try {
+            tracked.controller.unregisterCallback(tracked.callback)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun shouldAlwaysIgnorePackage(pkg: String): Boolean {
@@ -302,7 +481,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
     private fun handleNotificationPosted(
         sbn: StatusBarNotification,
         rankingMap: RankingMap?,
-        isSyncSnapshot: Boolean
+        isSyncSnapshot: Boolean,
+        forceSilentUpdate: Boolean = false
     ): String? {
         val key = sbn.key ?: return null
         val pkg = sbn.packageName ?: return null
@@ -389,7 +569,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val groupAlertSummary = !isGroupSummary && n.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY
 
         val computedSilent = importanceLow || suppressedByDnd || onlyAlertOnceUpdate || groupAlertSummary
-        val isSilent = isSyncSnapshot || computedSilent
+        val isSilent = isSyncSnapshot || computedSilent || forceSilentUpdate
 
         val kind = when {
             isGroupSummary -> "SUMMARY"
@@ -429,25 +609,83 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             }
         }
 
-        // Dedupe noisy MEDIA updates
-        if (kind == "MEDIA" && !isSyncSnapshot) {
+        val appName = resolveAppName(pkg)
+        val pkgCtx = createSafePackageContext(pkg)
+
+        // Track MediaController for real media metadata, playback state, and transport controls
+        val trackedMedia = updateTrackedMediaController(key, sbn, rankingMap, ex)
+        val extractedMedia = trackedMedia?.let {
+            extractMediaData(
+                key = key,
+                pkgCtx = pkgCtx,
+                controller = it.controller,
+                fallbackTitle = title,
+                fallbackArtist = text,
+                isSyncSnapshot = isSyncSnapshot
+            )
+        }
+
+        // Dedupe noisy MEDIA updates (including playbackState, speed, duration, actionsMask, artHash, and seek jumps)
+        if (kind == "MEDIA") {
             val actionSig = actionsList.joinToString("|") { it.title?.toString().orEmpty() }
-            val mediaSig = "$title\u0000$text\u0000$subText\u0000$bigText\u0000$actionSig\u0000$isOngoing"
+            val mediaSig = if (extractedMedia != null) {
+                buildString {
+                    append(title).append('\u0000')
+                    append(text).append('\u0000')
+                    append(subText).append('\u0000')
+                    append(bigText).append('\u0000')
+                    append(actionSig).append('\u0000')
+                    append(isOngoing).append('\u0000')
+                    append(extractedMedia.title).append('\u0000')
+                    append(extractedMedia.artist).append('\u0000')
+                    append(extractedMedia.album.orEmpty()).append('\u0000')
+                    append(extractedMedia.durationMs).append('\u0000')
+                    append(extractedMedia.playbackState).append('\u0000')
+                    append(extractedMedia.playbackSpeed).append('\u0000')
+                    append(extractedMedia.actionsMask).append('\u0000')
+                    append(extractedMedia.artHash)
+                }
+            } else {
+                "$title\u0000$text\u0000$subText\u0000$bigText\u0000$actionSig\u0000$isOngoing"
+            }
             val prevSig = mediaDedupeMap[key]
-            if (prevSig == mediaSig) {
+            val seekJumped = extractedMedia != null && trackedMedia != null && isSeekJump(
+                lastState = trackedMedia.lastState,
+                lastSpeed = trackedMedia.lastSpeed,
+                lastPosMs = trackedMedia.lastPositionMs,
+                lastUpdateElapsedMs = trackedMedia.lastPositionUpdateElapsedMs,
+                newState = extractedMedia.playbackState,
+                newPosMs = extractedMedia.positionMs,
+                newUpdateElapsedMs = extractedMedia.lastPositionUpdateElapsedMs
+            )
+            if (!isSyncSnapshot && prevSig == mediaSig && !seekJumped) {
                 return key
             }
             mediaDedupeMap[key] = mediaSig
         }
 
-        val appName = resolveAppName(pkg)
-        val pkgCtx = createSafePackageContext(pkg)
+        if (extractedMedia != null && trackedMedia != null) {
+            trackedMedia.lastState = extractedMedia.playbackState
+            trackedMedia.lastSpeed = extractedMedia.playbackSpeed
+            trackedMedia.lastActionsMask = extractedMedia.actionsMask
+            trackedMedia.lastPositionMs = extractedMedia.positionMs
+            trackedMedia.lastPositionUpdateElapsedMs = extractedMedia.lastPositionUpdateElapsedMs
+            if (extractedMedia.artHash.isNotEmpty()) {
+                mediaArtHashMap[key] = extractedMedia.artHash
+            } else {
+                mediaArtHashMap.remove(key)
+            }
+        } else {
+            mediaArtHashMap.remove(key)
+        }
 
         // Images (all bounded & safely recycled)
-        val smallIconB64 = n.smallIcon?.let { encodeSmallIcon(pkgCtx, it) }
+        val smallIconResult = n.smallIcon?.let { encodeSmallIcon(pkg, pkgCtx, it) }
         val largeIconSource = n.getLargeIcon() ?: messages.lastOrNull { it.senderIcon != null }?.senderIcon
         val largeIconB64 = largeIconSource?.let { encodeLargeIcon(pkgCtx, it) }
         val bigPicB64 = extractAndEncodeBigPicture(pkgCtx, ex)
+        val senderIconByRef = IdentityHashMap<Icon, String?>()
+        val senderIconByKey = HashMap<String, String?>()
 
         // Actions
         val actionsJson = JSONArray()
@@ -521,10 +759,16 @@ class FoldLinkNotificationListener : NotificationListenerService() {
 
             val msgsArr = JSONArray()
             for (m in messages) {
+                val senderIconB64 = m.senderIcon?.let {
+                    resolveSenderAvatarB64(pkg, pkgCtx, it, senderIconByRef, senderIconByKey)
+                }
                 msgsArr.put(JSONObject().apply {
                     put("sender", m.sender)
                     put("text", m.text)
                     put("timeMs", m.timeMs)
+                    if (!senderIconB64.isNullOrEmpty() && senderIconB64 != largeIconB64) {
+                        put("senderIconB64", senderIconB64)
+                    }
                 })
             }
             put("messages", msgsArr)
@@ -537,7 +781,31 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 })
             }
 
-            if (!smallIconB64.isNullOrEmpty()) put("smallIconB64", smallIconB64)
+            if (extractedMedia != null) {
+                put("media", JSONObject().apply {
+                    put("title", extractedMedia.title)
+                    put("artist", extractedMedia.artist)
+                    if (!extractedMedia.album.isNullOrEmpty()) {
+                        put("album", extractedMedia.album)
+                    }
+                    put("durationMs", extractedMedia.durationMs)
+                    put("positionMs", extractedMedia.positionMs)
+                    put("positionAgeMs", extractedMedia.positionAgeMs)
+                    put("playbackState", extractedMedia.playbackState)
+                    put("playbackSpeed", extractedMedia.playbackSpeed.toDouble())
+                    put("actionsMask", extractedMedia.actionsMask)
+                    if (!extractedMedia.artB64.isNullOrEmpty()) {
+                        put("artB64", extractedMedia.artB64)
+                    }
+                })
+            }
+
+            if (!smallIconResult?.b64.isNullOrEmpty()) {
+                put("smallIconB64", smallIconResult!!.b64)
+                put("smallIconIsMask", smallIconResult.isMask)
+            } else {
+                put("smallIconIsMask", false)
+            }
             if (!largeIconB64.isNullOrEmpty()) put("largeIconB64", largeIconB64)
             if (!bigPicB64.isNullOrEmpty()) put("bigPicB64", bigPicB64)
             put("actions", actionsJson)
@@ -822,20 +1090,498 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         return out
     }
 
-    private fun encodeSmallIcon(pkgCtx: Context, icon: Icon): String? {
+    private fun updateTrackedMediaController(
+        key: String,
+        sbn: StatusBarNotification,
+        rankingMap: RankingMap?,
+        ex: Bundle
+    ): TrackedMedia? {
+        val token: MediaSession.Token? = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ex.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                ex.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
+            }
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (token == null || destroyedMediaTokens.contains(token)) {
+            mediaControllers.remove(key)?.let { unregisterMediaController(it) }
+            return null
+        }
+
+        val existing = mediaControllers[key]
+        if (existing != null && existing.token == token) {
+            existing.lastSbn = sbn
+            existing.lastRankingMap = rankingMap
+            return existing
+        }
+
+        if (existing != null) {
+            mediaControllers.remove(key, existing)
+            unregisterMediaController(existing)
+        }
+
+        val controller = try {
+            MediaController(this, token)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to create MediaController for $key: ${t.message}")
+            return null
+        }
+
+        val callback = object : MediaController.Callback() {
+            override fun onPlaybackStateChanged(state: PlaybackState?) {
+                submitToExecutor {
+                    val tracked = mediaControllers[key]
+                    if (tracked == null || tracked.callback !== this) return@submitToExecutor
+                    if (!shouldEmitForPlaybackState(tracked, state)) return@submitToExecutor
+                    handleNotificationPosted(
+                        tracked.lastSbn,
+                        tracked.lastRankingMap,
+                        isSyncSnapshot = false,
+                        forceSilentUpdate = true
+                    )
+                }
+            }
+
+            override fun onMetadataChanged(metadata: MediaMetadata?) {
+                submitToExecutor {
+                    val tracked = mediaControllers[key]
+                    if (tracked == null || tracked.callback !== this) return@submitToExecutor
+                    handleNotificationPosted(
+                        tracked.lastSbn,
+                        tracked.lastRankingMap,
+                        isSyncSnapshot = false,
+                        forceSilentUpdate = true
+                    )
+                }
+            }
+
+            override fun onSessionDestroyed() {
+                submitToExecutor {
+                    val tracked = mediaControllers[key]
+                    if (tracked == null || tracked.callback !== this) return@submitToExecutor
+                    if (destroyedMediaTokens.size >= MAX_DESTROYED_TOKENS) {
+                        destroyedMediaTokens.clear()
+                    }
+                    destroyedMediaTokens.add(tracked.token)
+                    mediaControllers.remove(key, tracked)
+                    unregisterMediaController(tracked)
+                    mediaArtHashMap.remove(key)
+                    mediaDedupeMap.remove(key)
+                    if (key in postedKeys) {
+                        handleNotificationPosted(
+                            tracked.lastSbn,
+                            tracked.lastRankingMap,
+                            isSyncSnapshot = false,
+                            forceSilentUpdate = true
+                        )
+                    }
+                }
+            }
+        }
+
+        val tracked = TrackedMedia(
+            token = token,
+            controller = controller,
+            callback = callback,
+            lastSbn = sbn,
+            lastRankingMap = rankingMap
+        )
+        mediaControllers[key] = tracked
+        try {
+            controller.registerCallback(callback, mainHandler)
+        } catch (t: Throwable) {
+            Log.w(TAG, "registerCallback failed for $key: ${t.message}")
+            mediaControllers.remove(key, tracked)
+            return null
+        }
+        return tracked
+    }
+
+    private fun shouldEmitForPlaybackState(
+        tracked: TrackedMedia,
+        state: PlaybackState?
+    ): Boolean {
+        val newState = state?.state ?: PlaybackState.STATE_NONE
+        val newSpeed = state?.playbackSpeed ?: 0f
+        val newActions = state?.actions ?: 0L
+        val newPos = state?.position?.takeIf { it >= 0L } ?: 0L
+        val newUpdateElapsed = state?.lastPositionUpdateTime ?: 0L
+
+        if (newState != tracked.lastState ||
+            newSpeed != tracked.lastSpeed ||
+            newActions != tracked.lastActionsMask
+        ) {
+            return true
+        }
+        if (tracked.lastPositionUpdateElapsedMs == 0L && newUpdateElapsed > 0L) {
+            return true
+        }
+        return isSeekJump(
+            lastState = tracked.lastState,
+            lastSpeed = tracked.lastSpeed,
+            lastPosMs = tracked.lastPositionMs,
+            lastUpdateElapsedMs = tracked.lastPositionUpdateElapsedMs,
+            newState = newState,
+            newPosMs = newPos,
+            newUpdateElapsedMs = newUpdateElapsed
+        )
+    }
+
+    private fun isSeekJump(
+        lastState: Int,
+        lastSpeed: Float,
+        lastPosMs: Long,
+        lastUpdateElapsedMs: Long,
+        newState: Int,
+        newPosMs: Long,
+        newUpdateElapsedMs: Long
+    ): Boolean {
+        if (lastUpdateElapsedMs <= 0L || newUpdateElapsedMs <= 0L) return false
+        val expectedPos = if (lastState == PlaybackState.STATE_PLAYING &&
+            newState == PlaybackState.STATE_PLAYING
+        ) {
+            val dt = (newUpdateElapsedMs - lastUpdateElapsedMs).coerceAtLeast(0L)
+            lastPosMs + (dt * lastSpeed).toLong()
+        } else {
+            lastPosMs
+        }
+        return abs(newPosMs - expectedPos) > MEDIA_SEEK_JUMP_THRESHOLD_MS
+    }
+
+    private fun extractMediaData(
+        key: String,
+        pkgCtx: Context,
+        controller: MediaController,
+        fallbackTitle: String,
+        fallbackArtist: String,
+        isSyncSnapshot: Boolean
+    ): ExtractedMedia {
+        val metadata = try {
+            controller.metadata
+        } catch (_: Throwable) {
+            null
+        }
+        val pb = try {
+            controller.playbackState
+        } catch (_: Throwable) {
+            null
+        }
+
+        val mediaTitle = try {
+            metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackTitle
+        } catch (_: Throwable) {
+            fallbackTitle
+        }
+        val mediaArtist = try {
+            metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackArtist
+        } catch (_: Throwable) {
+            fallbackArtist
+        }
+        val mediaAlbum = try {
+            metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+        val durationMs = try {
+            (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+        } catch (_: Throwable) {
+            0L
+        }
+
+        val playbackState = pb?.state ?: PlaybackState.STATE_NONE
+        val playbackSpeed = pb?.playbackSpeed ?: 0f
+        val actionsMask = pb?.actions ?: 0L
+        val positionMs = pb?.position?.takeIf { it >= 0L } ?: 0L
+        val lastUpdateElapsed = pb?.lastPositionUpdateTime ?: 0L
+        val positionAgeMs = if (lastUpdateElapsed > 0L) {
+            (SystemClock.elapsedRealtime() - lastUpdateElapsed).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val artResult = extractAndEncodeMediaArt(pkgCtx, metadata)
+        val prevArtHash = mediaArtHashMap[key]
+        val artB64ToSend = if (artResult.b64 != null &&
+            (isSyncSnapshot || artResult.hash != prevArtHash)
+        ) {
+            artResult.b64
+        } else {
+            null
+        }
+
+        return ExtractedMedia(
+            title = mediaTitle,
+            artist = mediaArtist,
+            album = mediaAlbum,
+            durationMs = durationMs,
+            positionMs = positionMs,
+            positionAgeMs = positionAgeMs,
+            playbackState = playbackState,
+            playbackSpeed = playbackSpeed,
+            actionsMask = actionsMask,
+            artB64 = artB64ToSend,
+            artHash = artResult.hash,
+            lastPositionUpdateElapsedMs = lastUpdateElapsed
+        )
+    }
+
+    private fun extractAndEncodeMediaArt(pkgCtx: Context, metadata: MediaMetadata?): MediaArtResult {
+        if (metadata == null) return MediaArtResult(null, "")
+        var sourceBmp: Bitmap? = null
+        var sourceOwned = false
+        var scaledBmp: Bitmap? = null
+        try {
+            val rawBmp = try {
+                metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                    ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                    ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            } catch (_: Throwable) {
+                null
+            }
+            if (rawBmp != null && !rawBmp.isRecycled && rawBmp.width > 0 && rawBmp.height > 0) {
+                sourceBmp = rawBmp
+                sourceOwned = false
+            } else {
+                val uriStr = try {
+                    metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)?.takeIf { it.isNotBlank() }
+                        ?: metadata.getString(MediaMetadata.METADATA_KEY_ART_URI)?.takeIf { it.isNotBlank() }
+                        ?: metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)?.takeIf { it.isNotBlank() }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (uriStr != null) {
+                    val sampled = decodeSampledUri(
+                        pkgCtx,
+                        android.net.Uri.parse(uriStr),
+                        MEDIA_ART_MAX_SIZE,
+                        MEDIA_ART_MAX_SIZE
+                    )
+                    if (sampled != null && !sampled.isRecycled && sampled.width > 0 && sampled.height > 0) {
+                        sourceBmp = sampled
+                        sourceOwned = true
+                    }
+                }
+            }
+
+            val src = sourceBmp ?: return MediaArtResult(null, "")
+            val target = if (src.width <= MEDIA_ART_MAX_SIZE && src.height <= MEDIA_ART_MAX_SIZE) {
+                src
+            } else {
+                scaledBmp = scaleBitmapToFit(
+                    src,
+                    MEDIA_ART_MAX_SIZE,
+                    MEDIA_ART_MAX_SIZE,
+                    exactSquare = false
+                )
+                scaledBmp
+            }
+
+            val fmt = webpFormat()
+            var bytes = compressToBytes(target, fmt, 80) ?: return MediaArtResult(null, "")
+            var b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            if (b64.length > MEDIA_ART_MAX_B64_CHARS) {
+                bytes = compressToBytes(target, fmt, 55) ?: return MediaArtResult(null, "")
+                b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                if (b64.length > MEDIA_ART_MAX_B64_CHARS) {
+                    return MediaArtResult(null, "")
+                }
+            }
+            return MediaArtResult(b64 = b64, hash = sha256Hex(bytes))
+        } catch (_: Throwable) {
+            return MediaArtResult(null, "")
+        } finally {
+            if (scaledBmp != null && !scaledBmp.isRecycled) scaledBmp.recycle()
+            if (sourceOwned && sourceBmp != null && !sourceBmp.isRecycled) sourceBmp.recycle()
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                val v = b.toInt() and 0xFF
+                sb.append("0123456789abcdef"[v ushr 4])
+                sb.append("0123456789abcdef"[v and 0x0F])
+            }
+            sb.toString()
+        } catch (_: Throwable) {
+            bytes.contentHashCode().toString()
+        }
+    }
+
+    private fun resolveSenderAvatarB64(
+        pkg: String,
+        pkgCtx: Context,
+        icon: Icon,
+        byRef: IdentityHashMap<Icon, String?>,
+        byKey: HashMap<String, String?>
+    ): String? {
+        if (byRef.containsKey(icon)) {
+            return byRef[icon]
+        }
+        val key = iconDedupeKey(pkg, icon)
+        if (key != null && byKey.containsKey(key)) {
+            val cached = byKey[key]
+            byRef[icon] = cached
+            return cached
+        }
+        val encoded = encodeSenderAvatar(pkgCtx, icon)
+        byRef[icon] = encoded
+        if (key != null) {
+            byKey[key] = encoded
+        }
+        return encoded
+    }
+
+    private fun iconDedupeKey(pkg: String, icon: Icon): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            when (icon.type) {
+                Icon.TYPE_RESOURCE -> {
+                    val resPkg = icon.resPackage
+                    if (!resPkg.isNullOrBlank()) "res:$pkg:$resPkg:${icon.resId}" else null
+                }
+                Icon.TYPE_URI -> "uri:${icon.uri}"
+                else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    icon.type == Icon.TYPE_URI_ADAPTIVE_BITMAP
+                ) {
+                    "uri:${icon.uri}"
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun encodeSenderAvatar(pkgCtx: Context, icon: Icon): String? {
+        val pair = decodeIconToBoundedBitmap(
+            pkgCtx,
+            icon,
+            SENDER_AVATAR_MAX_SIZE,
+            SENDER_AVATAR_MAX_SIZE,
+            exactSquare = false
+        ) ?: return null
+        val (bmp, owned) = pair
+        var circleBmp: Bitmap? = null
+        return try {
+            circleBmp = cropBitmapToCircle(bmp, SENDER_AVATAR_MAX_SIZE)
+            val fmt = webpFormat()
+            var b64 = compressToBase64(circleBmp, fmt, 80)
+            if (b64 != null && b64.length <= SENDER_AVATAR_MAX_B64_CHARS) return b64
+            b64 = compressToBase64(circleBmp, fmt, 55)
+            if (b64 != null && b64.length <= SENDER_AVATAR_MAX_B64_CHARS) b64 else null
+        } finally {
+            if (circleBmp != null && circleBmp !== bmp && !circleBmp.isRecycled) circleBmp.recycle()
+            if (owned && !bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    private fun cropBitmapToCircle(src: Bitmap, maxSize: Int): Bitmap {
+        val side = minOf(src.width, src.height).coerceAtLeast(1)
+        val outSize = minOf(maxSize, side).coerceAtLeast(1)
+        val out = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+        out.eraseColor(0)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val radius = outSize / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val left = (src.width - side) / 2
+        val top = (src.height - side) / 2
+        canvas.drawBitmap(
+            src,
+            Rect(left, top, left + side, top + side),
+            Rect(0, 0, outSize, outSize),
+            paint
+        )
+        return out
+    }
+
+    private fun encodeSmallIcon(pkg: String, pkgCtx: Context, icon: Icon): SmallIconResult {
+        val resCacheKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            icon.type == Icon.TYPE_RESOURCE
+        ) {
+            val resPkg = try {
+                icon.resPackage
+            } catch (_: Throwable) {
+                null
+            }
+            if (!resPkg.isNullOrBlank()) "$pkg:$resPkg:${icon.resId}" else null
+        } else {
+            null
+        }
+
+        if (resCacheKey != null) {
+            smallIconResCache.get(resCacheKey)?.let { return it }
+        }
+
         val pair = decodeIconToBoundedBitmap(
             pkgCtx,
             icon,
             SMALL_ICON_SIZE,
             SMALL_ICON_SIZE,
             exactSquare = true
-        ) ?: return null
+        ) ?: return SmallIconResult(b64 = null, isMask = false)
         val (bmp, owned) = pair
-        return try {
-            compressToBase64(bmp, Bitmap.CompressFormat.PNG, 90)
+        var maskBmp: Bitmap? = null
+        val result = try {
+            val w = bmp.width
+            val h = bmp.height
+            val pixels = IntArray(w * h)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            var hasTransparency = false
+            var hasVisiblePixel = false
+            for (p in pixels) {
+                val alpha = (p ushr 24) and 0xFF
+                if (alpha < 250) hasTransparency = true
+                if (alpha > 0) hasVisiblePixel = true
+                if (hasTransparency && hasVisiblePixel) break
+            }
+            if (!hasTransparency || !hasVisiblePixel) {
+                SmallIconResult(b64 = null, isMask = false)
+            } else {
+                for (i in pixels.indices) {
+                    val alpha = (pixels[i] ushr 24) and 0xFF
+                    pixels[i] = (alpha shl 24) or 0x00FFFFFF
+                }
+                maskBmp = if (owned && bmp.isMutable) {
+                    bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+                    bmp
+                } else {
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                        setPixels(pixels, 0, w, 0, 0, w, h)
+                    }
+                }
+                val b64 = compressToBase64(maskBmp, Bitmap.CompressFormat.PNG, 90)
+                if (!b64.isNullOrEmpty()) {
+                    SmallIconResult(b64 = b64, isMask = true)
+                } else {
+                    SmallIconResult(b64 = null, isMask = false)
+                }
+            }
+        } catch (_: Throwable) {
+            SmallIconResult(b64 = null, isMask = false)
         } finally {
+            if (maskBmp != null && maskBmp !== bmp && !maskBmp.isRecycled) maskBmp.recycle()
             if (owned && !bmp.isRecycled) bmp.recycle()
         }
+
+        if (resCacheKey != null) {
+            smallIconResCache.put(resCacheKey, result)
+        }
+        return result
     }
 
     private fun encodeActionIcon(pkgCtx: Context, icon: Icon): String? {
@@ -966,19 +1712,28 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun compressToBytes(
+        bmp: Bitmap,
+        format: Bitmap.CompressFormat,
+        quality: Int
+    ): ByteArray? {
+        if (bmp.isRecycled) return null
+        return try {
+            val out = ByteArrayOutputStream(4096)
+            if (!bmp.compress(format, quality, out)) return null
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun compressToBase64(
         bmp: Bitmap,
         format: Bitmap.CompressFormat,
         quality: Int
     ): String? {
-        if (bmp.isRecycled) return null
-        return try {
-            val out = ByteArrayOutputStream(4096)
-            if (!bmp.compress(format, quality, out)) return null
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        } catch (_: Throwable) {
-            null
-        }
+        val bytes = compressToBytes(bmp, format, quality) ?: return null
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     companion object {
@@ -987,12 +1742,20 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         const val KEY_NOTIF_SYNC_ENABLED = "notif_sync_enabled"
 
         private const val HOST_APP_PACKAGE = "com.foldlink.app"
+        private const val NOTIF_EXECUTOR_THREAD_NAME = "FoldLinkCompanion-Notif"
         private const val EXECUTOR_QUEUE_CAPACITY = 128
 
         private const val SMALL_ICON_SIZE = 48
+        private const val SMALL_ICON_CACHE_SIZE = 128
         private const val ACTION_ICON_SIZE = 32
+        private const val SENDER_AVATAR_MAX_SIZE = 64
+        private const val SENDER_AVATAR_MAX_B64_CHARS = 8 * 1024
         private const val LARGE_ICON_MAX_SIZE = 128
         private const val LARGE_ICON_MAX_B64_CHARS = 16 * 1024
+        private const val MEDIA_ART_MAX_SIZE = 180
+        private const val MEDIA_ART_MAX_B64_CHARS = 24 * 1024
+        private const val MEDIA_SEEK_JUMP_THRESHOLD_MS = 2000L
+        private const val MAX_DESTROYED_TOKENS = 64
         private const val BIG_PIC_MAX_W = 640
         private const val BIG_PIC_MAX_H = 360
         private const val BIG_PIC_TARGET_B64_CHARS = 48 * 1024
@@ -1123,6 +1886,29 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         fun openNotification(key: String, displayId: Int?): Pair<Boolean, String?> {
             val inst = activeInstance ?: return false to "Notification listener not connected"
             return inst.openNotification(key, displayId)
+        }
+
+        fun executeMediaControl(
+            key: String,
+            action: String,
+            positionMs: Long?
+        ): Pair<Boolean, String?> {
+            val inst = activeInstance ?: return false to "Notification listener not connected"
+            return inst.executeMediaControl(key, action, positionMs)
+        }
+
+        fun executeMediaControl(
+            key: String,
+            action: String,
+            positionMs: Long?,
+            onResult: (Boolean, String?) -> Unit
+        ) {
+            val inst = activeInstance
+            if (inst == null) {
+                onResult(false, "Notification listener not connected")
+                return
+            }
+            inst.executeMediaControlAsync(key, action, positionMs, onResult)
         }
     }
 }

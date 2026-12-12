@@ -184,6 +184,7 @@ fun AppCastLauncherScreen(
     loadNotifAppIconBitmap: (String) -> Bitmap? = { null },
     onOpenNotification: (PhoneNotification) -> Unit = {},
     onSendNotifAction: (key: String, actionIndex: Int, replyText: String?) -> Unit = { _, _, _ -> },
+    onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> },
     onDismissNotification: (key: String) -> Unit = {},
     onRefreshNotifications: () -> Unit = {},
     onCopyDiagnostics: () -> String,
@@ -607,6 +608,7 @@ fun AppCastLauncherScreen(
                     onSendAction = onSendNotifAction,
                     onDismissNotification = onDismissNotification,
                     onRefreshNotifications = onRefreshNotifications,
+                    onMediaControl = onMediaControl,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()

@@ -2,7 +2,9 @@ package com.foldlink.app.notifications
 
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.CompanionNotifEvent
+import com.foldlink.app.companion.NotifRemoved
 import com.foldlink.app.companion.PhoneCallState
+import com.foldlink.app.companion.PhoneMediaMetadata
 import com.foldlink.app.companion.PhoneNotifKind
 import com.foldlink.app.companion.PhoneNotification
 import com.foldlink.app.device.StreamSettings
@@ -25,6 +27,9 @@ class PhoneNotificationSyncManagerTest {
         val postedSummaries = linkedMapOf<String, List<PhoneNotification>>()
         val cancelledKeys = mutableListOf<String>()
         val cancelledSummaryPkgs = mutableListOf<String>()
+        val activeMediaSessionKeys = linkedSetOf<String>()
+        val releasedMediaKeys = mutableListOf<String>()
+        var releaseAllMediaCalls = 0
 
         override fun ensureChannels() {
             channelsEnsured = true
@@ -32,6 +37,11 @@ class PhoneNotificationSyncManagerTest {
 
         override fun postNotification(notif: PhoneNotification, channelId: String, appIconFile: File?) {
             postedChildren[notif.key] = notif to channelId
+            if (notif.media != null) {
+                activeMediaSessionKeys.add(notif.key)
+            } else {
+                releaseMediaSession(notif.key)
+            }
         }
 
         override fun postAppSummary(pkg: String, appName: String, items: List<PhoneNotification>, appIconFile: File?) {
@@ -39,6 +49,7 @@ class PhoneNotificationSyncManagerTest {
         }
 
         override fun cancelNotification(key: String) {
+            releaseMediaSession(key)
             postedChildren.remove(key)
             cancelledKeys.add(key)
         }
@@ -46,6 +57,18 @@ class PhoneNotificationSyncManagerTest {
         override fun cancelAppSummary(pkg: String) {
             postedSummaries.remove(pkg)
             cancelledSummaryPkgs.add(pkg)
+        }
+
+        override fun releaseMediaSession(key: String) {
+            if (activeMediaSessionKeys.remove(key)) {
+                releasedMediaKeys.add(key)
+            }
+        }
+
+        override fun releaseAllMediaSessions() {
+            releaseAllMediaCalls++
+            releasedMediaKeys.addAll(activeMediaSessionKeys)
+            activeMediaSessionKeys.clear()
         }
     }
 
@@ -59,7 +82,8 @@ class PhoneNotificationSyncManagerTest {
         isCellularCall: Boolean = false,
         isGroupSummary: Boolean = false,
         isSyncSnapshot: Boolean = false,
-        whenMs: Long = 1000L
+        whenMs: Long = 1000L,
+        media: PhoneMediaMetadata? = null
     ) = PhoneNotification(
         key = key,
         pkg = pkg,
@@ -72,7 +96,8 @@ class PhoneNotificationSyncManagerTest {
         isSyncSnapshot = isSyncSnapshot,
         whenMs = whenMs,
         title = "Title $key",
-        text = "Body $key"
+        text = "Body $key",
+        media = media
     )
 
     @Test
@@ -221,5 +246,125 @@ class PhoneNotificationSyncManagerTest {
         assertTrue(manager.activeNotifications.value.isEmpty())
         assertTrue(shade.postedChildren.isEmpty())
         assertTrue(shade.postedSummaries.isEmpty())
+    }
+
+    @Test
+    fun exemptsMediaFromShadeSummaryAndCleansUpMediaSessionsAcrossAllLifecyclePaths() {
+        val scope = TestScope()
+        val shade = RecordingShadeAdapter()
+        val mediaCommands = mutableListOf<Triple<String, String, Long?>>()
+        val manager = PhoneNotificationSyncManager(
+            context = null,
+            onMediaControl = { key, action, pos -> mediaCommands.add(Triple(key, action, pos)) },
+            shadeAdapter = shade,
+            scope = scope,
+            disconnectGraceMs = 5_000L
+        )
+
+        val spotifyMedia = PhoneMediaMetadata(
+            title = "Midnight City",
+            artist = "M83",
+            album = "Hurry Up",
+            durationMs = 240_000L,
+            positionMs = 15_000L,
+            positionAgeMs = 100L,
+            playbackState = 3,
+            playbackSpeed = 1f,
+            actionsMask = 518L,
+            artB64 = "QVJU"
+        )
+        val mediaNotif = sampleNotif(
+            key = "sp-1",
+            pkg = "com.spotify.music",
+            appName = "Spotify",
+            kind = PhoneNotifKind.MEDIA,
+            isOngoing = true,
+            media = spotifyMedia
+        )
+        assertTrue(PhoneNotificationSyncManager.isMediaNotification(mediaNotif))
+
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertEquals(PhoneNotificationSyncManager.CHANNEL_MEDIA, shade.postedChildren["sp-1"]?.second)
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        // MEDIA notifications are exempt from per-app shade summary grouping
+        assertFalse(shade.postedSummaries.containsKey("com.spotify.music"))
+        // In-app NotificationCenterPanel still groups all active notifications
+        assertEquals(1, manager.groupedNotifications.value.size)
+
+        // Same track update AND track-2 on same album omitting artB64 both preserve cached album art
+        manager.handleCompanionEvent(
+            CompanionNotifEvent.Post(
+                mediaNotif.copy(media = spotifyMedia.copy(positionMs = 30_000L, playbackState = 2, artB64 = null))
+            )
+        )
+        assertEquals("QVJU", shade.postedChildren["sp-1"]?.first?.media?.artB64)
+
+        manager.handleCompanionEvent(
+            CompanionNotifEvent.Post(
+                mediaNotif.copy(media = spotifyMedia.copy(title = "Reunion", positionMs = 0L, playbackState = 3, artB64 = null))
+            )
+        )
+        assertEquals("QVJU", shade.postedChildren["sp-1"]?.first?.media?.artB64)
+
+        // Posting a non-media notification for the same package summarizes ONLY the non-media notification
+        manager.handleCompanionEvent(
+            CompanionNotifEvent.Post(
+                sampleNotif("sp-alert", "com.spotify.music", "Spotify", kind = PhoneNotifKind.NORMAL)
+            )
+        )
+        assertEquals(listOf("sp-alert"), shade.postedSummaries["com.spotify.music"]?.map { it.key })
+
+        // Media control forwarding
+        manager.triggerMediaControl("sp-1", PhoneNotificationSyncManager.MEDIA_ACTION_SEEK, 60_000L)
+        assertEquals(listOf(Triple("sp-1", "SEEK", 60_000L)), mediaCommands)
+
+        // 1) Update with media == null releases MediaSession
+        manager.handleCompanionEvent(
+            CompanionNotifEvent.Post(mediaNotif.copy(kind = PhoneNotifKind.NORMAL, media = null))
+        )
+        assertFalse(shade.activeMediaSessionKeys.contains("sp-1"))
+        assertTrue(shade.releasedMediaKeys.contains("sp-1"))
+
+        // 2) NOTIF_REMOVED releases MediaSession
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.handleCompanionEvent(CompanionNotifEvent.Removed(NotifRemoved("sp-1", "com.spotify.music", 1)))
+        assertFalse(shade.activeMediaSessionKeys.contains("sp-1"))
+
+        // 3) NOTIF_SYNC_END pruning releases MediaSession
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.handleCompanionEvent(CompanionNotifEvent.SyncStart)
+        manager.handleCompanionEvent(CompanionNotifEvent.SyncEnd(listOf("sp-alert")))
+        assertFalse(shade.activeMediaSessionKeys.contains("sp-1"))
+
+        // 4) Shade swipe releases MediaSession
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.dismissFromShade("sp-1")
+        assertFalse(shade.activeMediaSessionKeys.contains("sp-1"))
+
+        // 5) syncDisabled releases all MediaSessions
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.updateSyncSettings(enabled = false, toSystemShade = true, excludeSensitiveApps = true, pushToCompanion = false)
+        assertTrue(shade.activeMediaSessionKeys.isEmpty())
+
+        // 6) Disconnect grace expiry releases all MediaSessions
+        manager.updateSyncSettings(enabled = true, toSystemShade = true, excludeSensitiveApps = true, pushToCompanion = false)
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.onCompanionDisconnected()
+        scope.advanceTimeBy(5_500L)
+        scope.runCurrent()
+        assertTrue(shade.activeMediaSessionKeys.isEmpty())
+
+        // 7) onDestroy releases all MediaSessions and clears active state
+        manager.handleCompanionEvent(CompanionNotifEvent.Post(mediaNotif))
+        assertTrue(shade.activeMediaSessionKeys.contains("sp-1"))
+        manager.onDestroy()
+        assertTrue(shade.activeMediaSessionKeys.isEmpty())
+        assertTrue(manager.activeNotifications.value.isEmpty())
+        assertTrue(shade.releaseAllMediaCalls >= 2)
     }
 }

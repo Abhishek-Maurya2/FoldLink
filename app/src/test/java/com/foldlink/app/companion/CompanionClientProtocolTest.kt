@@ -149,6 +149,9 @@ class CompanionClientProtocolTest {
         assertEquals(PhoneNotifKind.NORMAL, n.kind)
         assertTrue(n.isSyncSnapshot)
         assertFalse(n.isSilent)
+        assertFalse(n.smallIconIsMask)
+        assertNull(n.media)
+        assertNull(n.messages[0].senderIconB64)
         assertEquals("Lunch Chat", n.conversationTitle)
         assertTrue(n.isGroupConv)
         assertEquals(2, n.inboxLines.size)
@@ -192,5 +195,96 @@ class CompanionClientProtocolTest {
         assertNull(CompanionClient.parseIncomingMessage("""{"type":"NOTIF_POST","key":"","pkg":"com.whatsapp"}"""))
         assertNull(CompanionClient.parseIncomingMessage("""{"type":"NOTIF_REMOVED","key":""}"""))
         assertNull(CompanionClient.parseIncomingMessage("""{"type":"NOTIF_APP_ICON","pkg":""}"""))
+    }
+
+    @Test
+    fun parsesMediaMetadataSmallIconMaskSenderIconsAndBuildsMediaControlCommand() {
+        val mediaPostJson = """
+            {
+              "type": "NOTIF_POST",
+              "key": "0|com.spotify.music|1|null|1001",
+              "pkg": "com.spotify.music",
+              "appName": "Spotify",
+              "kind": "MEDIA",
+              "isOngoing": true,
+              "smallIconB64": "TUFTSw==",
+              "smallIconIsMask": true,
+              "title": "Midnight City",
+              "text": "M83",
+              "messages": [
+                {"sender": "Alice", "text": "Listen to this", "timeMs": 1700000001000, "senderIconB64": "QVZBVEE="}
+              ],
+              "media": {
+                "title": "Midnight City",
+                "artist": "M83",
+                "album": "Hurry Up, We're Dreaming",
+                "durationMs": 243000,
+                "positionMs": 61000,
+                "positionAgeMs": 350,
+                "playbackState": 3,
+                "playbackSpeed": 1.0,
+                "actionsMask": 822,
+                "artB64": "QVJUQkE="
+              }
+            }
+        """.trimIndent()
+
+        val post = CompanionClient.parseIncomingMessage(mediaPostJson) as CompanionMessage.NotifPost
+        val n = post.notification
+        assertEquals(PhoneNotifKind.MEDIA, n.kind)
+        assertTrue(n.smallIconIsMask)
+        assertEquals("TUFTSw==", n.smallIconB64)
+        assertEquals("QVZBVEE=", n.messages.single().senderIconB64)
+
+        val m = n.media!!
+        assertEquals("Midnight City", m.title)
+        assertEquals("M83", m.artist)
+        assertEquals("Hurry Up, We're Dreaming", m.album)
+        assertEquals(243000L, m.durationMs)
+        assertEquals(61000L, m.positionMs)
+        assertEquals(350L, m.positionAgeMs)
+        assertEquals(3, m.playbackState)
+        assertEquals(1.0f, m.playbackSpeed)
+        assertEquals(822L, m.actionsMask)
+        assertEquals("QVJUQkE=", m.artB64)
+
+        // Optional album & artB64 omitted
+        val minimalMediaJson = """
+            {
+              "type": "NOTIF_POST",
+              "key": "0|com.spotify.music|1|null|1001",
+              "pkg": "com.spotify.music",
+              "kind": "MEDIA",
+              "media": {
+                "title": "Track 2",
+                "artist": "Artist 2",
+                "durationMs": 120000,
+                "positionMs": 0,
+                "positionAgeMs": 0,
+                "playbackState": 2,
+                "playbackSpeed": 0.0,
+                "actionsMask": 4
+              }
+            }
+        """.trimIndent()
+        val minimalPost = CompanionClient.parseIncomingMessage(minimalMediaJson) as CompanionMessage.NotifPost
+        assertFalse(minimalPost.notification.smallIconIsMask)
+        assertNull(minimalPost.notification.media!!.album)
+        assertNull(minimalPost.notification.media!!.artB64)
+
+        val playCmd = CompanionClient.buildNotifMediaControlCommand("k-media", "PLAY")
+        assertEquals("NOTIF_MEDIA_CONTROL", playCmd.getString("cmd"))
+        assertEquals("k-media", playCmd.getString("key"))
+        assertEquals("PLAY", playCmd.getString("action"))
+        assertFalse(playCmd.has("positionMs"))
+
+        val seekCmd = CompanionClient.buildNotifMediaControlCommand("k-media", "SEEK", 45000L)
+        assertEquals("NOTIF_MEDIA_CONTROL", seekCmd.getString("cmd"))
+        assertEquals("SEEK", seekCmd.getString("action"))
+        assertEquals(45000L, seekCmd.getLong("positionMs"))
+
+        // Safe no-op send when disconnected
+        val client = CompanionClient()
+        client.sendNotifMediaControl("k-media", "PAUSE")
     }
 }
