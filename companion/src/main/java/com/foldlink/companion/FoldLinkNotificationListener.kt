@@ -1035,7 +1035,11 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         if (raw.isNullOrEmpty()) return emptyList()
 
         val selfPerson = getMessagingPerson(ex)
-        val selfName = selfPerson?.name?.toString()?.trim().orEmpty()
+        val selfName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            selfPerson?.name?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
         val selfIcon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) selfPerson?.icon else null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
