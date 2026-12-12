@@ -64,6 +64,7 @@ import io.github.muntashirakon.adb.AdbPairingRequiredException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -184,6 +185,12 @@ class FoldLinkController(private val appContext: Context) {
 
     @Volatile
     private var pendingConnectCloser: AutoCloseable? = null
+
+    @Volatile
+    private var activeConnectIsMdnsFallback: Boolean = false
+
+    @Volatile
+    private var activeConnectTargetPort: Int = 0
 
     private var mdnsRetryJob: Job? = null
     private val connectAttemptSeq = java.util.concurrent.atomic.AtomicLong(0L)
@@ -617,6 +624,7 @@ class FoldLinkController(private val appContext: Context) {
                         val lp = cm.getLinkProperties(network)
                         if (lp != null) {
                             networkLinkAddresses[network] = lp.linkAddresses
+                                .filter { it.address is java.net.Inet4Address }
                                 .map { it.address?.hostAddress ?: it.toString() }
                                 .sorted()
                         }
@@ -631,6 +639,7 @@ class FoldLinkController(private val appContext: Context) {
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                     if (network !in activeWifiNetworks) return
                     val newAddrs = linkProperties.linkAddresses
+                        .filter { it.address is java.net.Inet4Address }
                         .map { it.address?.hostAddress ?: it.toString() }
                         .sorted()
                     val prevAddrs = networkLinkAddresses.put(network, newAddrs)
@@ -679,8 +688,11 @@ class FoldLinkController(private val appContext: Context) {
                     ConnectionStatus.CONNECTED -> {
                         val client = activeAdbClient
                         if (client != null && client.transportType != AdbTransportType.USB) {
-                            if (!probeAdbClientAlive(client, 2_500L)) {
-                                handleUnexpectedConnectionLoss(client, "Network changed and ADB unreachable")
+                            if (!probeAdbClientAlive(client, 4_000L)) {
+                                delay(400L)
+                                if (!client.isConnected || !probeAdbClientAlive(client, 2_500L)) {
+                                    handleUnexpectedConnectionLoss(client, "Network changed and ADB unreachable")
+                                }
                             }
                         }
                     }
@@ -706,9 +718,16 @@ class FoldLinkController(private val appContext: Context) {
     private fun attemptAutoConnectFromMdns(wifiList: List<DiscoveredWifiDevice>) {
         if (userRequestedDisconnect) return
         if (!_state.value.settings.autoConnectKnownDevices) return
-        if (_state.value.connectionStatus != ConnectionStatus.DISCONNECTED) return
-        if (autoConnectJob?.isActive == true || reconnectJob?.isActive == true || activeConnectJob?.isActive == true || connectMutex.isLocked) return
         if (wifiList.isEmpty()) return
+
+        val status = _state.value.connectionStatus
+        val canPreemptStaleFallback = status == ConnectionStatus.CONNECTING && activeConnectIsMdnsFallback
+        if (status != ConnectionStatus.DISCONNECTED && !canPreemptStaleFallback) return
+        if (!canPreemptStaleFallback &&
+            (autoConnectJob?.isActive == true || reconnectJob?.isActive == true || activeConnectJob?.isActive == true || connectMutex.isLocked)
+        ) {
+            return
+        }
 
         val savedEndpoints = discoveryManager.savedDevices.value
         val companionDevices = discoveryManager.companionDevices.value
@@ -721,6 +740,22 @@ class FoldLinkController(private val appContext: Context) {
             preferredHost = lastConnectedHost
         ) { saved, dev ->
             backoffTracker.canAttempt(saved.id, dev.port)
+        }
+        if (canPreemptStaleFallback) {
+            if (match != null && match.port != activeConnectTargetPort) {
+                DiagnosticLogBuffer.i(TAG, "mDNS resolved ${match.host}:${match.port}; preempting stale fallback :$activeConnectTargetPort")
+                mdnsRetryJob?.cancel()
+                mdnsRetryJob = null
+                connectWifiInternal(
+                    host = match.host,
+                    port = match.port,
+                    silentFailure = true,
+                    expectedSavedDevice = match.savedEndpoint,
+                    matchedDiscovery = match.discoveredDevice,
+                    backoffCandidateKey = match.savedEndpoint.id
+                )
+            }
+            return
         }
         if (match == null) {
             val gated = KnownDeviceMatcher.findBestCandidate(
@@ -917,8 +952,10 @@ class FoldLinkController(private val appContext: Context) {
         autoConnectJob = scope.launch {
             discoveryManager.refreshUsbDevices()
 
-            if (discoveryManager.wifiConnectDevices.value.isEmpty()) {
-                delay(850)
+            var waitedMs = 0L
+            while (discoveryManager.wifiConnectDevices.value.isEmpty() && waitedMs < 1_800L) {
+                delay(300L)
+                waitedMs += 300L
             }
             if (userRequestedDisconnect ||
                 !_state.value.settings.autoConnectKnownDevices ||
@@ -989,8 +1026,20 @@ class FoldLinkController(private val appContext: Context) {
             ConnectionStatus.CONNECTED -> {
                 val client = activeAdbClient ?: return
                 scope.launch {
-                    if (!probeAdbClientAlive(client, 2_500L) && !userRequestedDisconnect) {
-                        handleUnexpectedConnectionLoss(client, "Host resumed with stale ADB connection")
+                    if (!probeAdbClientAlive(client, 4_000L) && !userRequestedDisconnect) {
+                        delay(400L)
+                        if ((!client.isConnected || !probeAdbClientAlive(client, 2_500L)) && !userRequestedDisconnect) {
+                            handleUnexpectedConnectionLoss(client, "Host resumed with stale ADB connection")
+                        }
+                    }
+                }
+            }
+            ConnectionStatus.CONNECTING -> {
+                if (activeConnectJob?.isActive != true && !connectMutex.isLocked) {
+                    _state.update { it.copy(connectionStatus = ConnectionStatus.DISCONNECTED, statusMessage = null) }
+                    if (!userRequestedDisconnect && _state.value.settings.autoConnectKnownDevices) {
+                        discoveryManager.startMdnsDiscovery()
+                        tryAutoReconnectIfConfigured()
                     }
                 }
             }
@@ -1091,6 +1140,8 @@ class FoldLinkController(private val appContext: Context) {
         }
         reconnectJob?.cancel()
         abortPendingConnect()
+        activeConnectIsMdnsFallback = matchedDiscovery == null && expectedSavedDevice != null
+        activeConnectTargetPort = port
         activeConnectJob = scope.launch {
             connectInternal(
                 progressMessage = "${currentStrings().connectingToPrefix} $cleanHost:$port...",
@@ -1228,20 +1279,43 @@ class FoldLinkController(private val appContext: Context) {
         }
         if (!canProceed) return false
 
-        val result = withContext(Dispatchers.IO) {
-            try {
+        var completedNormally = false
+        try {
+            val deferred = scope.async(Dispatchers.IO) {
                 runCatching {
                     val client = connector()
+                    pendingConnectCloser = client
                     val profile = DeviceInspector.inspect(client)
                     val displays = DeviceInspector.listDisplays(client)
                     Triple(client, profile, displays)
                 }
+            }
+            val result = try {
+                withTimeout(15_000L) {
+                    deferred.await()
+                }
+            } catch (t: Throwable) {
+                val closer = pendingConnectCloser
+                pendingConnectCloser = null
+                if (closer != null) {
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            closer.close()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                if (t is TimeoutCancellationException) {
+                    Result.failure(IOException("ADB connection timed out"))
+                } else {
+                    throw t
+                }
             } finally {
                 pendingConnectCloser = null
             }
-        }
 
-        return connectMutex.withLock {
+            completedNormally = true
+            return connectMutex.withLock {
             result.fold(
                 onSuccess = { (client, profile, displays) ->
                     if (userRequestedDisconnect || connectAttemptSeq.get() != attemptId || !currentCoroutineContext().isActive) {
@@ -1456,6 +1530,22 @@ class FoldLinkController(private val appContext: Context) {
                 false
             }
         )
+        }
+        } finally {
+            if (!completedNormally && !preserveWindows && connectAttemptSeq.get() == attemptId) {
+                withContext(NonCancellable) {
+                    if (_state.value.connectionStatus == ConnectionStatus.CONNECTING) {
+                        _state.update {
+                            it.copy(
+                                connectionStatus = ConnectionStatus.DISCONNECTED,
+                                statusMessage = null
+                            )
+                        }
+                    }
+                }
+            }
+            activeConnectIsMdnsFallback = false
+            activeConnectTargetPort = 0
         }
     }
 
@@ -1999,7 +2089,7 @@ class FoldLinkController(private val appContext: Context) {
         }
     }
 
-    private suspend fun probeAdbClientAlive(client: AdbClient, timeoutMs: Long = 3_500L): Boolean {
+    private suspend fun probeAdbClientAlive(client: AdbClient, timeoutMs: Long = 4_000L): Boolean {
         if (!client.isConnected) return false
         val deferred = scope.async(Dispatchers.IO) {
             client.shell("echo FOLDLINK_OK").contains("FOLDLINK_OK")
@@ -2009,12 +2099,6 @@ class FoldLinkController(private val appContext: Context) {
                 deferred.await()
             }
         } catch (_: Exception) {
-            scope.launch(Dispatchers.IO) {
-                try {
-                    client.close()
-                } catch (_: Exception) {
-                }
-            }
             false
         }
     }
@@ -2042,7 +2126,7 @@ class FoldLinkController(private val appContext: Context) {
         postureAndHealthJob = scope.launch(Dispatchers.IO) {
             var consecutiveFailures = 0
             while (isActive) {
-                delay(if (activeSessions.isNotEmpty()) 10_000L else 5_000L)
+                delay(if (activeSessions.isNotEmpty()) 10_000L else 6_000L)
                 val client = activeAdbClient ?: break
                 try {
                     if (!client.isConnected) {
@@ -2052,7 +2136,7 @@ class FoldLinkController(private val appContext: Context) {
                         val deferred = scope.async(Dispatchers.IO) {
                             DeviceInspector.queryFoldPostureAndDisplay(client, true)
                         }
-                        val (posture, sizePair, density) = withTimeout(4_500L) {
+                        val (posture, sizePair, density) = withTimeout(5_500L) {
                             deferred.await()
                         }
                         val (w, h) = sizePair
@@ -2090,7 +2174,7 @@ class FoldLinkController(private val appContext: Context) {
                         val deferred = scope.async(Dispatchers.IO) {
                             client.shell("echo FOLDLINK_OK")
                         }
-                        val ping = withTimeout(4_500L) {
+                        val ping = withTimeout(5_500L) {
                             deferred.await()
                         }
                         if (!ping.contains("FOLDLINK_OK")) {
@@ -2100,9 +2184,8 @@ class FoldLinkController(private val appContext: Context) {
                     consecutiveFailures = 0
                 } catch (e: Exception) {
                     consecutiveFailures++
-                    val timedOut = e is TimeoutCancellationException
                     val companionDown = !companionClient.isConnected.value
-                    if (timedOut || !client.isConnected || consecutiveFailures >= 2 || (consecutiveFailures >= 1 && companionDown)) {
+                    if (!client.isConnected || consecutiveFailures >= 2 || (consecutiveFailures >= 1 && companionDown)) {
                         if (!userRequestedDisconnect && isActive) {
                             withContext(Dispatchers.Main) {
                                 handleUnexpectedConnectionLoss(client, e.message ?: "Health check failed")
