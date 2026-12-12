@@ -98,7 +98,8 @@ class CompanionClientProtocolTest {
               "isSyncSnapshot": true,
               "whenMs": 1700000000000,
               "showWhen": true,
-              "chronometer": false,
+              "chronometer": true,
+              "chronometerCountDown": true,
               "accentColor": -16711936,
               "visibility": 0,
               "title": "Alice",
@@ -150,6 +151,8 @@ class CompanionClientProtocolTest {
         assertTrue(n.isSyncSnapshot)
         assertFalse(n.isSilent)
         assertFalse(n.smallIconIsMask)
+        assertTrue(n.chronometer)
+        assertTrue(n.chronometerCountDown)
         assertNull(n.media)
         assertNull(n.messages[0].senderIconB64)
         assertEquals("Lunch Chat", n.conversationTitle)
@@ -224,7 +227,9 @@ class CompanionClientProtocolTest {
                 "playbackState": 3,
                 "playbackSpeed": 1.0,
                 "actionsMask": 822,
-                "artB64": "QVJUQkE="
+                "artB64": "QVJUQkE=",
+                "hasArt": true,
+                "artCleared": false
               }
             }
         """.trimIndent()
@@ -247,8 +252,10 @@ class CompanionClientProtocolTest {
         assertEquals(1.0f, m.playbackSpeed)
         assertEquals(822L, m.actionsMask)
         assertEquals("QVJUQkE=", m.artB64)
+        assertEquals(true, m.hasArt)
+        assertFalse(m.artCleared)
 
-        // Optional album & artB64 omitted
+        // Optional album & artB64 omitted with artCleared=true / hasArt=false
         val minimalMediaJson = """
             {
               "type": "NOTIF_POST",
@@ -263,14 +270,19 @@ class CompanionClientProtocolTest {
                 "positionAgeMs": 0,
                 "playbackState": 2,
                 "playbackSpeed": 0.0,
-                "actionsMask": 4
+                "actionsMask": 4,
+                "hasArt": false,
+                "artCleared": true
               }
             }
         """.trimIndent()
         val minimalPost = CompanionClient.parseIncomingMessage(minimalMediaJson) as CompanionMessage.NotifPost
         assertFalse(minimalPost.notification.smallIconIsMask)
+        assertFalse(minimalPost.notification.chronometerCountDown)
         assertNull(minimalPost.notification.media!!.album)
         assertNull(minimalPost.notification.media!!.artB64)
+        assertEquals(false, minimalPost.notification.media!!.hasArt)
+        assertTrue(minimalPost.notification.media!!.artCleared)
 
         val playCmd = CompanionClient.buildNotifMediaControlCommand("k-media", "PLAY")
         assertEquals("NOTIF_MEDIA_CONTROL", playCmd.getString("cmd"))

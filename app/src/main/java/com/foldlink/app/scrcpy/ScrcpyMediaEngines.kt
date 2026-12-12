@@ -7,6 +7,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Looper
 import android.os.Process
 import android.view.Surface
 import com.foldlink.app.util.DiagnosticLogBuffer
@@ -36,7 +37,9 @@ class ScrcpyVideoDecoder(
     private val onLatencyUpdated: (decodeMs: Int) -> Unit = {},
     private val onFirstFrameRendered: () -> Unit = {},
     private val onNeedVideoReset: () -> Unit = {},
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val maxFps: Int = 120,
+    private val maxLong: Int = 1920
 ) {
     private val running = AtomicBoolean(false)
     private val surfaceRef = AtomicReference<Surface?>(null)
@@ -65,7 +68,8 @@ class ScrcpyVideoDecoder(
     fun setSurface(surface: Surface?): Boolean {
         val prev = surfaceRef.getAndSet(surface)
         if (prev === surface) return false
-        synchronized(codecLock) {
+        var toRelease: Pair<MediaCodec?, Thread?>? = null
+        val handled = synchronized(codecLock) {
             val activeCodec = codec
             if (surface != null && surface.isValid) {
                 if (activeCodec != null && decoderConfigured) {
@@ -81,10 +85,14 @@ class ScrcpyVideoDecoder(
                     return true
                 }
             } else if (activeCodec != null) {
-                releaseCodecLocked()
+                toRelease = detachCodecLocked()
             }
+            false
         }
-        return false
+        toRelease?.let { (c, drain) ->
+            releaseCodecAsync(c, drain)
+        }
+        return handled
     }
 
     fun start(videoStream: InputStream, codecId: Int, initialWidth: Int = 0, initialHeight: Int = 0) {
@@ -169,18 +177,26 @@ class ScrcpyVideoDecoder(
                         }
 
                         var needReset = false
-                        synchronized(codecLock) {
+                        val configToPrime = synchronized(codecLock) {
                             if (!decoderConfigured) {
                                 val surf = surfaceRef.get()
                                 if (surf != null && surf.isValid && currentWidth > 0 && currentHeight > 0) {
                                     reconfigureLocked(currentMime, currentWidth, currentHeight, surf)
-                                    if (decoderConfigured && !event.isConfig) {
-                                        lastConfigPacket?.let { feedConfigLocked(it) }
-                                    }
+                                    if (decoderConfigured && !event.isConfig) lastConfigPacket else null
+                                } else {
+                                    null
                                 }
+                            } else {
+                                null
                             }
-                            if (decoderConfigured) {
-                                needReset = !feedPacketLocked(event)
+                        }
+                        if (configToPrime != null && !feedConfig(configToPrime)) {
+                            needReset = true
+                        }
+                        if (!needReset) {
+                            val isConfigured = synchronized(codecLock) { decoderConfigured }
+                            if (isConfigured) {
+                                needReset = !feedPacket(event)
                             }
                         }
                         if (needReset && running.get()) {
@@ -244,32 +260,36 @@ class ScrcpyVideoDecoder(
             val supportsAdaptive = enableAdaptive &&
                 (caps?.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) == true)
             val videoCaps = caps?.videoCapabilities
+            val boundMax = maxLong.coerceAtLeast(maxOf(width, height))
             val maxW = if (supportsAdaptive) {
-                val capMaxW = videoCaps?.supportedWidths?.upper ?: 2560
-                maxOf(width, 2560).coerceAtMost(capMaxW)
+                val capMaxW = videoCaps?.supportedWidths?.upper ?: boundMax
+                maxOf(width, boundMax).coerceAtMost(capMaxW)
             } else {
                 width
             }
             val maxH = if (supportsAdaptive) {
-                val capMaxH = videoCaps?.supportedHeights?.upper ?: 2560
-                maxOf(height, 2560).coerceAtMost(capMaxH)
+                val capMaxH = videoCaps?.supportedHeights?.upper ?: boundMax
+                maxOf(height, boundMax).coerceAtMost(capMaxH)
             } else {
                 height
             }
 
             val format = MediaFormat.createVideoFormat(mime, width, height).apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    aggressiveLowLatency &&
+                    caps?.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) == true
+                ) {
                     setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 }
                 setInteger(MediaFormat.KEY_PRIORITY, 0) // Realtime decoding priority
                 if (aggressiveLowLatency) {
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, 1000)
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, maxFps.coerceIn(30, 120))
                 }
                 if (supportsAdaptive) {
                     setInteger(MediaFormat.KEY_MAX_WIDTH, maxW)
                     setInteger(MediaFormat.KEY_MAX_HEIGHT, maxH)
                 }
-                val maxInput = (maxW * maxH).coerceAtLeast(2 * 1024 * 1024)
+                val maxInput = (maxW * maxH).coerceAtLeast(1024 * 1024)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInput)
             }
             mediaCodec.configure(format, surface, null, 0)
@@ -298,47 +318,122 @@ class ScrcpyVideoDecoder(
         }
     }
 
-    private fun feedConfigLocked(configBytes: ByteArray) {
-        val c = codec ?: return
-        try {
-            val idx = c.dequeueInputBuffer(20_000L)
-            if (idx >= 0) {
-                val buf = c.getInputBuffer(idx) ?: return
-                buf.clear()
-                buf.put(configBytes)
-                c.queueInputBuffer(idx, 0, configBytes.size, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+    private fun recordEnqueueTime(ptsUs: Long) {
+        if (enqueueTimeNsByPts.size > 32) {
+            val cutoff = System.nanoTime() - 2_000_000_000L
+            val it = enqueueTimeNsByPts.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value < cutoff) it.remove()
             }
+            if (enqueueTimeNsByPts.size > 64) {
+                enqueueTimeNsByPts.clear()
+            }
+        }
+        enqueueTimeNsByPts[ptsUs] = System.nanoTime()
+    }
+
+    private fun dequeueAndQueueLocked(
+        c: MediaCodec,
+        data: ByteArray,
+        ptsUs: Long,
+        flags: Int,
+        trackLatency: Boolean,
+        timeoutUs: Long
+    ): Int {
+        val idx = c.dequeueInputBuffer(timeoutUs)
+        if (idx < 0) return 0
+        val buf = c.getInputBuffer(idx) ?: return 1
+        buf.clear()
+        if (data.size > buf.capacity()) {
+            DiagnosticLogBuffer.w(TAG, "Input packet ${data.size} > buffer capacity ${buf.capacity()}, requesting video reset")
+            c.queueInputBuffer(idx, 0, 0, 0L, 0)
+            return -3
+        }
+        buf.put(data)
+        if (trackLatency && ptsUs > 0L) {
+            recordEnqueueTime(ptsUs)
+        }
+        c.queueInputBuffer(idx, 0, data.size, ptsUs, flags)
+        return 1
+    }
+
+    private fun feedConfigLocked(configBytes: ByteArray): Boolean {
+        val c = codec ?: return false
+        return try {
+            dequeueAndQueueLocked(
+                c = c,
+                data = configBytes,
+                ptsUs = 0L,
+                flags = MediaCodec.BUFFER_FLAG_CODEC_CONFIG,
+                trackLatency = false,
+                timeoutUs = 20_000L
+            ) == 1
         } catch (e: Exception) {
             DiagnosticLogBuffer.w(TAG, "feedConfig error: ${e.message}")
+            false
         }
     }
 
+    private fun feedConfig(configBytes: ByteArray): Boolean {
+        val targetCodec = synchronized(codecLock) { codec } ?: return false
+        val deadlineNs = System.nanoTime() + INPUT_STALL_TIMEOUT_NS
+        while (running.get()) {
+            val status = synchronized(codecLock) {
+                val c = codec
+                if (!running.get() || c == null || c !== targetCodec || !decoderConfigured) {
+                    return@synchronized -2
+                }
+                try {
+                    dequeueAndQueueLocked(
+                        c = c,
+                        data = configBytes,
+                        ptsUs = 0L,
+                        flags = MediaCodec.BUFFER_FLAG_CODEC_CONFIG,
+                        trackLatency = false,
+                        timeoutUs = 0L
+                    )
+                } catch (e: Exception) {
+                    DiagnosticLogBuffer.w(TAG, "feedConfig error: ${e.message}")
+                    -3
+                }
+            }
+            when (status) {
+                1 -> return true
+                -2, -3 -> return false
+                0 -> {
+                    if (System.nanoTime() >= deadlineNs) {
+                        DiagnosticLogBuffer.w(TAG, "feedConfig stalled >500ms, requesting video reset")
+                        return false
+                    }
+                    try {
+                        Thread.sleep(INPUT_POLL_STEP_MS)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /**
-     * Returns true if queued normally, or false if the codec threw an IllegalStateException
-     * and was recovered (caller should request TYPE_RESET_VIDEO from scrcpy-server).
+     * Returns true if queued normally, or false if the codec stalled, received an oversized packet,
+     * or threw an IllegalStateException (caller should request TYPE_RESET_VIDEO from scrcpy-server).
      */
     private fun feedPacketLocked(packet: ScrcpyProtocol.VideoStreamEvent.MediaPacket): Boolean {
         val c = codec ?: return false
-        try {
-            val idx = c.dequeueInputBuffer(15_000L)
-            if (idx >= 0) {
-                val buf = c.getInputBuffer(idx) ?: return true
-                buf.clear()
-                if (packet.data.size <= buf.capacity()) {
-                    buf.put(packet.data)
-                    var flags = 0
-                    if (packet.isConfig) flags = flags or MediaCodec.BUFFER_FLAG_CODEC_CONFIG
-                    if (packet.isKeyFrame) flags = flags or MediaCodec.BUFFER_FLAG_KEY_FRAME
-                    if (!packet.isConfig && packet.ptsUs > 0L) {
-                        if (enqueueTimeNsByPts.size > 32) enqueueTimeNsByPts.clear()
-                        enqueueTimeNsByPts[packet.ptsUs] = System.nanoTime()
-                    }
-                    c.queueInputBuffer(idx, 0, packet.data.size, packet.ptsUs, flags)
-                } else {
-                    c.queueInputBuffer(idx, 0, 0, 0L, 0)
-                }
-            }
-            return true
+        var flags = 0
+        if (packet.isConfig) flags = flags or MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+        if (packet.isKeyFrame) flags = flags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+        return try {
+            dequeueAndQueueLocked(
+                c = c,
+                data = packet.data,
+                ptsUs = packet.ptsUs,
+                flags = flags,
+                trackLatency = !packet.isConfig,
+                timeoutUs = 15_000L
+            ) == 1
         } catch (e: IllegalStateException) {
             DiagnosticLogBuffer.w(TAG, "MediaCodec recovery triggered: ${e.message}")
             releaseCodecLocked()
@@ -346,11 +441,65 @@ class ScrcpyVideoDecoder(
             if (surf != null && surf.isValid && currentWidth > 0 && currentHeight > 0) {
                 reconfigureAndPrimeLocked(currentMime, currentWidth, currentHeight, surf)
             }
-            return false
+            false
         } catch (e: Exception) {
             DiagnosticLogBuffer.w(TAG, "feedPacket error: ${e.message}")
-            return true
+            true
         }
+    }
+
+    private fun feedPacket(packet: ScrcpyProtocol.VideoStreamEvent.MediaPacket): Boolean {
+        val targetCodec = synchronized(codecLock) { codec } ?: return false
+        var flags = 0
+        if (packet.isConfig) flags = flags or MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+        if (packet.isKeyFrame) flags = flags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+        val deadlineNs = System.nanoTime() + INPUT_STALL_TIMEOUT_NS
+
+        while (running.get()) {
+            val status = synchronized(codecLock) {
+                val c = codec
+                if (!running.get() || c == null || c !== targetCodec || !decoderConfigured) {
+                    return@synchronized -2
+                }
+                try {
+                    dequeueAndQueueLocked(
+                        c = c,
+                        data = packet.data,
+                        ptsUs = packet.ptsUs,
+                        flags = flags,
+                        trackLatency = !packet.isConfig,
+                        timeoutUs = 0L
+                    )
+                } catch (e: IllegalStateException) {
+                    DiagnosticLogBuffer.w(TAG, "MediaCodec recovery triggered: ${e.message}")
+                    releaseCodecLocked()
+                    val surf = surfaceRef.get()
+                    if (surf != null && surf.isValid && currentWidth > 0 && currentHeight > 0) {
+                        reconfigureAndPrimeLocked(currentMime, currentWidth, currentHeight, surf)
+                    }
+                    -3
+                } catch (e: Exception) {
+                    DiagnosticLogBuffer.w(TAG, "feedPacket error: ${e.message}")
+                    1
+                }
+            }
+            when (status) {
+                1 -> return true
+                -2, -3 -> return false
+                0 -> {
+                    if (System.nanoTime() >= deadlineNs) {
+                        DiagnosticLogBuffer.w(TAG, "Video input stalled >500ms, requesting video reset")
+                        return false
+                    }
+                    try {
+                        Thread.sleep(INPUT_POLL_STEP_MS)
+                    } catch (_: InterruptedException) {
+                        return false
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun extractFormatDimensions(fmt: MediaFormat): Pair<Int, Int>? {
@@ -394,7 +543,7 @@ class ScrcpyVideoDecoder(
                     if (firstIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         val fmtDims = extractFormatDimensions(activeCodec.outputFormat)
                         val sessionDims = pendingResizeDims.getAndSet(null)
-                        formatChangedDims = sessionDims ?: fmtDims
+                        formatChangedDims = if (adaptivePlaybackActive) (fmtDims ?: sessionDims) else (sessionDims ?: fmtDims)
                         continue
                     }
                     if (firstIdx >= 0) {
@@ -408,10 +557,11 @@ class ScrcpyVideoDecoder(
                             if (peekIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                                 val fmtDims = extractFormatDimensions(activeCodec.outputFormat)
                                 val sessionDims = pendingResizeDims.getAndSet(null)
-                                formatChangedDims = sessionDims ?: fmtDims
+                                formatChangedDims = if (adaptivePlaybackActive) (fmtDims ?: sessionDims) else (sessionDims ?: fmtDims)
                                 continue
                             }
                             if (peekIdx >= 0) {
+                                enqueueTimeNsByPts.remove(latestPts)
                                 activeCodec.releaseOutputBuffer(latestIdx, false)
                                 latestIdx = peekIdx
                                 latestSize = nextInfo.size
@@ -473,11 +623,25 @@ class ScrcpyVideoDecoder(
         }
     }
 
-    private fun releaseCodecLocked() {
+    private fun detachCodecLocked(): Pair<MediaCodec?, Thread?> {
         decoderConfigured = false
+        adaptivePlaybackActive = false
         enqueueTimeNsByPts.clear()
         val c = codec
         codec = null
+        val drain = outputThread
+        outputThread = null
+        drain?.interrupt()
+        return c to drain
+    }
+
+    private fun releaseCodecResources(c: MediaCodec?, drain: Thread?) {
+        if (drain != null && Thread.currentThread() !== drain) {
+            try {
+                drain.join(250L)
+            } catch (_: InterruptedException) {
+            }
+        }
         if (c != null) {
             try {
                 c.stop()
@@ -490,17 +654,40 @@ class ScrcpyVideoDecoder(
         }
     }
 
+    private fun releaseCodecAsync(c: MediaCodec?, drain: Thread?) {
+        if (c == null && drain == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Thread({ releaseCodecResources(c, drain) }, "FoldLink-CodecRelease").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            releaseCodecResources(c, drain)
+        }
+    }
+
+    private fun releaseCodecLocked() {
+        val (c, drain) = detachCodecLocked()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            releaseCodecAsync(c, drain)
+        } else {
+            releaseCodecResources(c, drain)
+        }
+    }
+
     fun stop() {
         if (!running.compareAndSet(true, false)) return
-        synchronized(codecLock) {
-            releaseCodecLocked()
+        val (c, drain) = synchronized(codecLock) {
+            detachCodecLocked()
         }
         readerThread?.interrupt()
-        outputThread?.interrupt()
+        releaseCodecAsync(c, drain)
     }
 
     companion object {
         private const val TAG = "ScrcpyVideoDecoder"
+        private const val INPUT_STALL_TIMEOUT_NS = 500_000_000L
+        private const val INPUT_POLL_STEP_MS = 10L
     }
 }
 
@@ -508,19 +695,29 @@ class ScrcpyVideoDecoder(
  * Low-latency audio player supporting both compressed AAC (128 kbps — 12x less Wi-Fi airtime!)
  * and raw 48kHz stereo PCM streams from scrcpy v5.0.1.
  */
-class ScrcpyAudioPlayer {
+class ScrcpyAudioPlayer(
+    private val onStopped: () -> Unit = {}
+) {
     private val running = AtomicBoolean(false)
 
     @Volatile
     private var muted = false
+    @Volatile
     private var track: AudioTrack? = null
     private var audioCodec: MediaCodec? = null
     private var thread: Thread? = null
 
     fun setMuted(isMuted: Boolean) {
         muted = isMuted
+        val t = track ?: return
         try {
-            track?.setVolume(if (isMuted) 0f else 1f)
+            t.setVolume(if (isMuted) 0f else 1f)
+            if (isMuted) {
+                t.pause()
+                t.flush()
+            } else if (running.get()) {
+                t.play()
+            }
         } catch (_: Exception) {
         }
     }
@@ -555,12 +752,16 @@ class ScrcpyAudioPlayer {
         }
     }
 
-    private fun buildLowLatencyTrack(sampleRate: Int = 48_000): AudioTrack {
+    private fun buildLowLatencyTrack(
+        sampleRate: Int = 48_000,
+        channelMask: Int = AudioFormat.CHANNEL_OUT_STEREO
+    ): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
-            AudioFormat.CHANNEL_OUT_STEREO,
+            channelMask,
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
+        val bufferBytes = minBuf * 3
 
         return AudioTrack.Builder()
             .setAudioAttributes(
@@ -573,18 +774,30 @@ class ScrcpyAudioPlayer {
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .setChannelMask(channelMask)
                     .build()
             )
-            .setBufferSizeInBytes(minBuf)
+            .setBufferSizeInBytes(bufferBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
             .also {
                 track = it
                 it.setVolume(if (muted) 0f else 1f)
-                it.play()
+                if (!muted) {
+                    it.play()
+                }
             }
+    }
+
+    private fun releaseTrack(t: AudioTrack?) {
+        if (t == null) return
+        try {
+            t.pause()
+            t.flush()
+            t.release()
+        } catch (_: Exception) {
+        }
     }
 
     private fun runRawPcmLoop(input: InputStream) {
@@ -598,9 +811,11 @@ class ScrcpyAudioPlayer {
     }
 
     private fun runAacLoop(input: InputStream) {
-        val sampleRate = 48_000
-        val channels = 2
-        val audioTrack = buildLowLatencyTrack(sampleRate)
+        val defaultSampleRate = 48_000
+        val defaultChannels = 2
+        var trackSampleRate = 0
+        var trackChannels = 0
+        var audioTrack: AudioTrack? = null
 
         var decoder: MediaCodec? = null
         val outInfo = MediaCodec.BufferInfo()
@@ -611,7 +826,7 @@ class ScrcpyAudioPlayer {
             if (pkt.isConfig) {
                 releaseAudioCodec()
                 val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
+                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, defaultSampleRate, defaultChannels).apply {
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     if (pkt.data.isNotEmpty()) {
                         setByteBuffer("csd-0", ByteBuffer.wrap(pkt.data))
@@ -627,7 +842,12 @@ class ScrcpyAudioPlayer {
             val mc = decoder ?: continue
             if (pkt.data.isEmpty()) continue
 
-            val inIdx = mc.dequeueInputBuffer(15_000L)
+            var inIdx = -1
+            for (attempt in 0 until 6) {
+                if (!running.get()) break
+                inIdx = mc.dequeueInputBuffer(10_000L)
+                if (inIdx >= 0) break
+            }
             if (inIdx >= 0) {
                 val inBuf = mc.getInputBuffer(inIdx)
                 if (inBuf != null) {
@@ -640,8 +860,36 @@ class ScrcpyAudioPlayer {
 
             while (running.get()) {
                 val outIdx = mc.dequeueOutputBuffer(outInfo, 0L)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = mc.outputFormat
+                    val outRate = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    } else {
+                        defaultSampleRate
+                    }
+                    val outCh = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    } else {
+                        defaultChannels
+                    }
+                    if (audioTrack == null || outRate != trackSampleRate || outCh != trackChannels) {
+                        val old = audioTrack
+                        track = null
+                        releaseTrack(old)
+                        val mask = if (outCh == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+                        audioTrack = buildLowLatencyTrack(outRate, mask)
+                        trackSampleRate = outRate
+                        trackChannels = outCh
+                    }
+                    continue
+                }
                 if (outIdx >= 0) {
                     if (outInfo.size > 0 && !muted) {
+                        val activeTrack = audioTrack ?: buildLowLatencyTrack(defaultSampleRate, AudioFormat.CHANNEL_OUT_STEREO).also {
+                            audioTrack = it
+                            trackSampleRate = defaultSampleRate
+                            trackChannels = defaultChannels
+                        }
                         val outBuf = mc.getOutputBuffer(outIdx)
                         if (outBuf != null) {
                             outBuf.position(outInfo.offset)
@@ -650,7 +898,7 @@ class ScrcpyAudioPlayer {
                                 pcmScratch = ByteArray(outInfo.size)
                             }
                             outBuf.get(pcmScratch, 0, outInfo.size)
-                            audioTrack.write(pcmScratch, 0, outInfo.size)
+                            activeTrack.write(pcmScratch, 0, outInfo.size)
                         }
                     }
                     mc.releaseOutputBuffer(outIdx, false)
@@ -681,15 +929,9 @@ class ScrcpyAudioPlayer {
         releaseAudioCodec()
         val t = track
         track = null
-        if (t != null) {
-            try {
-                t.pause()
-                t.flush()
-                t.release()
-            } catch (_: Exception) {
-            }
-        }
+        releaseTrack(t)
         thread?.interrupt()
+        onStopped()
     }
 
     companion object {

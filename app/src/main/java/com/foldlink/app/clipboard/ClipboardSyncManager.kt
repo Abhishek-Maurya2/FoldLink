@@ -1,8 +1,10 @@
 package com.foldlink.app.clipboard
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,7 +46,7 @@ class ClipboardSyncManager(
     private var lastSyncedText: String? = null
 
     @Volatile
-    private var ignoreNextHostChange = false
+    private var lastObservedClipTimestamp: Long = -1L
 
     private var nextItemId = 1L
 
@@ -58,18 +60,7 @@ class ClipboardSyncManager(
     val lastSyncStatus: StateFlow<String> = _lastSyncStatus.asStateFlow()
 
     private val listener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (!autoSyncEnabled) return@OnPrimaryClipChangedListener
-        if (ignoreNextHostChange) {
-            ignoreNextHostChange = false
-            return@OnPrimaryClipChangedListener
-        }
-        val text = readHostClipboardText() ?: return@OnPrimaryClipChangedListener
-        if (text == lastSyncedText) return@OnPrimaryClipChangedListener
-        lastSyncedText = text
-        recordHistory(text, ClipboardDirection.HOST_TO_PHONE)
-        onSendToPhone(text, false)
-        _statusKind.value = ClipboardStatusKind.SENT
-        _lastSyncStatus.value = "Sent to phone"
+        syncHostClipboardIfChanged()
     }
 
     private var registered = false
@@ -86,9 +77,43 @@ class ClipboardSyncManager(
         registered = false
     }
 
+    fun syncHostClipboardIfChanged() {
+        if (!autoSyncEnabled) return
+        val desc = try {
+            clipboardManager.primaryClipDescription
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (desc.label?.toString() == FOLDLINK_CLIP_LABEL) return
+        if (isSensitiveClip(desc)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ts = desc.timestamp
+            if (ts > 0L && ts == lastObservedClipTimestamp) return
+            lastObservedClipTimestamp = ts
+        }
+        val text = readHostClipboardText() ?: return
+        if (text == lastSyncedText) return
+        lastSyncedText = text
+        recordHistory(text, ClipboardDirection.HOST_TO_PHONE)
+        onSendToPhone(text, false)
+        _statusKind.value = ClipboardStatusKind.SENT
+        _lastSyncStatus.value = "Sent to phone"
+    }
+
+    private fun isSensitiveClip(description: ClipDescription?): Boolean {
+        if (description == null) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun readHostClipboardText(): String? {
         return try {
             val clip = clipboardManager.primaryClip ?: return null
+            if (isSensitiveClip(clip.description)) return null
             if (clip.itemCount <= 0) return null
             clip.getItemAt(0).text?.toString()?.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
@@ -135,11 +160,18 @@ class ClipboardSyncManager(
 
     private fun writeHostClipboardInternal(text: String) {
         try {
-            ignoreNextHostChange = true
-            clipboardManager.setPrimaryClip(ClipData.newPlainText("FoldLink", text))
+            clipboardManager.setPrimaryClip(ClipData.newPlainText(FOLDLINK_CLIP_LABEL, text))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                clipboardManager.primaryClipDescription?.timestamp?.let { ts ->
+                    if (ts > 0L) lastObservedClipTimestamp = ts
+                }
+            }
         } catch (_: Exception) {
-            ignoreNextHostChange = false
         }
+    }
+
+    companion object {
+        private const val FOLDLINK_CLIP_LABEL = "FoldLink"
     }
 
     private fun recordHistory(text: String, direction: ClipboardDirection) {

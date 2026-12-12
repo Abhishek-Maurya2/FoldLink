@@ -26,7 +26,12 @@ import kotlin.random.Random
 class ScrcpyAudioBridge(private val context: Context) : Closeable {
 
     private val active = AtomicBoolean(false)
-    private val audioPlayer = ScrcpyAudioPlayer()
+    private val audioPlayer = ScrcpyAudioPlayer(
+        onStopped = {
+            _isStreaming.value = false
+            active.set(false)
+        }
+    )
 
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
@@ -89,8 +94,11 @@ class ScrcpyAudioBridge(private val context: Context) : Closeable {
                 }
 
                 val directIp = if (useDirectLan && adbClient.transportType != AdbTransportType.USB) {
-                    profile.ipAddress?.takeIf { it.contains('.') }
-                        ?: adbClient.endpointLabel.substringBefore(':').takeIf { it.contains('.') }
+                    val endpointIp = adbClient.endpointLabel.substringBefore(':').trim()
+                        .takeIf { IPV4_REGEX.matches(it) }
+                    val profileIp = profile.ipAddress?.trim()
+                        ?.takeIf { IPV4_REGEX.matches(it) }
+                    endpointIp ?: profileIp
                 } else {
                     null
                 }
@@ -110,6 +118,23 @@ class ScrcpyAudioBridge(private val context: Context) : Closeable {
                 val audCh = if (bundle != null && bundle.channels.isNotEmpty()) {
                     directBridgeBundle = bundle
                     bundle.channels[0]
+                } else if (directIp != null) {
+                    // DirectBridge may have consumed scrcpy-server's socket before failing;
+                    // restart scrcpy-server with a fresh scid for clean ADB fallback.
+                    try {
+                        shellCh.close()
+                    } catch (_: Exception) {
+                    }
+                    serverLogThread?.interrupt()
+                    val fallbackScid = Random.nextInt(1, 0x7FFF_FFFE)
+                    val fallbackScidHex = String.format("%08x", fallbackScid)
+                    val fallbackSocket = "localabstract:scrcpy_$fallbackScidHex"
+                    val fallbackJar = ScrcpyServerDeployer.prepareSessionServer(context, adbClient, fallbackScidHex)
+                    val fallbackCleanup = fallbackJar != ScrcpyServerDeployer.REMOTE_SERVER_PATH
+                    val fallbackCmd = buildAudioServerCommand(fallbackJar, fallbackScidHex, fallbackCleanup)
+                    val fallbackShell = adbClient.openStream("shell:$fallbackCmd")
+                    serverShellChannel = fallbackShell
+                    connectWithRetry(adbClient, fallbackSocket)
                 } else {
                     connectWithRetry(adbClient, socketName)
                 }
@@ -196,6 +221,7 @@ class ScrcpyAudioBridge(private val context: Context) : Closeable {
 
     companion object {
         private const val TAG = "ScrcpyAudioBridge"
+        private val IPV4_REGEX = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
 
         fun buildAudioServerCommand(jarPath: String, scidHex: String, useCleanup: Boolean): String {
             return listOf(

@@ -35,10 +35,11 @@ object KnownDeviceMatcher {
 
     fun extractAdbSerialFromServiceName(serviceName: String): String? {
         if (!serviceName.startsWith("adb-", ignoreCase = true)) return null
-        val rest = serviceName.substring(4)
+        val rest = serviceName.substring(4).trim()
+        if (rest.isBlank()) return null
         val lastDash = rest.lastIndexOf('-')
-        if (lastDash <= 0) return null
-        val serial = rest.substring(0, lastDash).trim()
+        if (lastDash == 0) return null
+        val serial = if (lastDash > 0) rest.substring(0, lastDash).trim() else rest
         if (serial.isBlank() || serial.equals("tls", ignoreCase = true)) return null
         return serial
     }
@@ -114,7 +115,11 @@ object KnownDeviceMatcher {
         }
 
         // (2) Serial prefix match when saved.id is a real serial
-        if (savedHasRealSerial && dev.serviceName.startsWith("adb-${saved.id}-", ignoreCase = true)) {
+        if (savedHasRealSerial && (
+                dev.serviceName.equals("adb-${saved.id}", ignoreCase = true) ||
+                    dev.serviceName.startsWith("adb-${saved.id}-", ignoreCase = true)
+                )
+        ) {
             return SIGNAL_SERIAL_PREFIX
         }
 
@@ -153,27 +158,43 @@ class CandidateBackoffTracker(
     private data class AttemptState(
         val port: Int,
         val failureCount: Int = 0,
-        val nextAllowedAtMs: Long = 0L,
-        val pairingCooldownUntilMs: Long = 0L
+        val nextAllowedAtMs: Long = 0L
     )
 
-    private val states = HashMap<String, AttemptState>()
+    private val retryStates = HashMap<String, AttemptState>()
+    private val pairingCooldowns = HashMap<String, Long>()
 
     @Synchronized
     fun canAttempt(candidateKey: String, port: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val state = states[candidateKey] ?: return true
+        val cooldownUntil = pairingCooldowns[candidateKey]
+        if (cooldownUntil != null) {
+            if (nowMs < cooldownUntil) return false
+            pairingCooldowns.remove(candidateKey)
+        }
+        val state = retryStates[candidateKey] ?: return true
         if (state.port != port) {
-            states.remove(candidateKey)
+            retryStates.remove(candidateKey)
             return true
         }
-        if (nowMs < state.pairingCooldownUntilMs) return false
-        if (nowMs < state.nextAllowedAtMs) return false
-        return true
+        return nowMs >= state.nextAllowedAtMs
+    }
+
+    @Synchronized
+    fun nextAllowedAtMs(candidateKey: String, port: Int, nowMs: Long = System.currentTimeMillis()): Long? {
+        val cooldownUntil = pairingCooldowns[candidateKey]?.takeIf { nowMs < it }
+        val retryUntil = retryStates[candidateKey]?.takeIf { it.port == port && nowMs < it.nextAllowedAtMs }?.nextAllowedAtMs
+        return when {
+            cooldownUntil != null && retryUntil != null -> maxOf(cooldownUntil, retryUntil)
+            cooldownUntil != null -> cooldownUntil
+            retryUntil != null -> retryUntil
+            else -> null
+        }
     }
 
     @Synchronized
     fun recordSuccess(candidateKey: String) {
-        states.remove(candidateKey)
+        retryStates.remove(candidateKey)
+        pairingCooldowns.remove(candidateKey)
     }
 
     @Synchronized
@@ -183,34 +204,36 @@ class CandidateBackoffTracker(
         pairingRequired: Boolean,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val prev = states[candidateKey]?.takeIf { it.port == port }
         if (pairingRequired) {
-            states[candidateKey] = AttemptState(
-                port = port,
-                failureCount = (prev?.failureCount ?: 0) + 1,
-                nextAllowedAtMs = nowMs + pairingCooldownMs,
-                pairingCooldownUntilMs = nowMs + pairingCooldownMs
-            )
+            pairingCooldowns[candidateKey] = nowMs + pairingCooldownMs
+            retryStates.remove(candidateKey)
             return
         }
+        val prev = retryStates[candidateKey]?.takeIf { it.port == port }
         val nextFailures = (prev?.failureCount ?: 0) + 1
         val shift = (nextFailures - 1).coerceIn(0, 5)
         val delayMs = minOf(maxBackoffMs, baseBackoffMs * (1L shl shift))
-        states[candidateKey] = AttemptState(
+        retryStates[candidateKey] = AttemptState(
             port = port,
             failureCount = nextFailures,
-            nextAllowedAtMs = nowMs + delayMs,
-            pairingCooldownUntilMs = prev?.pairingCooldownUntilMs ?: 0L
+            nextAllowedAtMs = nowMs + delayMs
         )
     }
 
     @Synchronized
     fun resetCandidate(candidateKey: String) {
-        states.remove(candidateKey)
+        retryStates.remove(candidateKey)
+        pairingCooldowns.remove(candidateKey)
+    }
+
+    @Synchronized
+    fun resetTransientBackoffs() {
+        retryStates.clear()
     }
 
     @Synchronized
     fun resetAll() {
-        states.clear()
+        retryStates.clear()
+        pairingCooldowns.clear()
     }
 }

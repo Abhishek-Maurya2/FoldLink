@@ -83,6 +83,9 @@ class DesktopInputMapper(
     private var primaryPointerDown = false
     private var lastPrimaryUseTouchEmulation = false
     private var pendingDeadAccent = 0
+    private val consumedShortcutKeyCodes = HashSet<Int>()
+    private var lastHandledExtraButtonMask = 0
+    private var lastHandledExtraButtonMs = 0L
 
     // Two-finger touchpad swipe state (Android 14–17 CLASSIFICATION_TWO_FINGER_SWIPE + unclassified fallback)
     private var twoFingerSwipeActive = false
@@ -128,6 +131,10 @@ class DesktopInputMapper(
         accumSwipeDxPx = 0f
         accumSwipeDyPx = 0f
         unpressedTouchPending = false
+        pendingDeadAccent = 0
+        consumedShortcutKeyCodes.clear()
+        lastHandledExtraButtonMask = 0
+        lastHandledExtraButtonMs = 0L
     }
 
     fun isPrimaryPointerDown(): Boolean = primaryPointerDown
@@ -166,8 +173,8 @@ class DesktopInputMapper(
                 actionMasked = event.actionMasked,
                 localX = localX,
                 localY = localY,
-                axisScrollX = safeAxisValue(event, AXIS_GESTURE_SCROLL_X_DISTANCE),
-                axisScrollY = safeAxisValue(event, AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                axisScrollX = safeSummedAxisValue(event, AXIS_GESTURE_SCROLL_X_DISTANCE),
+                axisScrollY = safeSummedAxisValue(event, AXIS_GESTURE_SCROLL_Y_DISTANCE),
                 viewWidth = viewWidth,
                 viewHeight = viewHeight,
                 vidW = vidW,
@@ -602,18 +609,33 @@ class DesktopInputMapper(
 
         when (actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if ((buttonState and MotionEvent.BUTTON_SECONDARY) != 0) {
+                twoFingerSwipeActive = false
+                swipeAxisLock = SwipeAxisLock.UNDECIDED
+                val extraMask = buttonState and (
+                    MotionEvent.BUTTON_SECONDARY or
+                        MotionEvent.BUTTON_TERTIARY or
+                        MotionEvent.BUTTON_BACK or
+                        MotionEvent.BUTTON_FORWARD
+                    )
+                if (extraMask != 0) {
                     cancelDeferredDown()
+                    if (primaryPointerDown) {
+                        primaryPointerDown = false
+                        abortSentPrimaryTouch(session, localX, localY, viewWidth, viewHeight, vidW, vidH)
+                    }
                     suppressNextPrimaryUp = true
-                    primaryPointerDown = false
-                    session.sendBackOrWake()
-                    return true
-                }
-                if ((buttonState and MotionEvent.BUTTON_TERTIARY) != 0) {
-                    cancelDeferredDown()
-                    suppressNextPrimaryUp = true
-                    primaryPointerDown = false
-                    session.sendKeyPress(KeyEvent.KEYCODE_HOME)
+                    val alreadyHandled = (lastHandledExtraButtonMask and extraMask) != 0 &&
+                        (now - lastHandledExtraButtonMs) < 50L
+                    if (!alreadyHandled) {
+                        lastHandledExtraButtonMask = extraMask
+                        lastHandledExtraButtonMs = now
+                        when {
+                            (buttonState and MotionEvent.BUTTON_SECONDARY) != 0 -> session.sendBackOrWake()
+                            (buttonState and MotionEvent.BUTTON_TERTIARY) != 0 -> session.sendKeyPress(KeyEvent.KEYCODE_HOME)
+                            (buttonState and MotionEvent.BUTTON_BACK) != 0 -> session.sendBackOrWake()
+                            (buttonState and MotionEvent.BUTTON_FORWARD) != 0 -> session.sendKeyPress(KeyEvent.KEYCODE_FORWARD)
+                        }
+                    }
                     return true
                 }
 
@@ -794,7 +816,8 @@ class DesktopInputMapper(
         viewWidth: Int,
         viewHeight: Int,
         vidW: Int,
-        vidH: Int
+        vidH: Int,
+        cancelHorizontalScroll: Boolean = true
     ) {
         if (deferredDown != null) {
             cancelDeferredDown()
@@ -805,6 +828,14 @@ class DesktopInputMapper(
             primaryPointerDown = false
             abortSentPrimaryTouch(session, localX, localY, viewWidth, viewHeight, vidW, vidH)
             logPhantomPrevented("active-down-canceled-by-scroll")
+        }
+        if (cancelHorizontalScroll) {
+            horizontalWheelReleaseCancel?.invoke()
+            horizontalWheelReleaseCancel = null
+            horizontalWheelAccumVideoPx = 0f
+            if (horizontalTouchArmed) {
+                finishHorizontalTouchSwipe(session, canceled = true)
+            }
         }
     }
 
@@ -928,8 +959,64 @@ class DesktopInputMapper(
         viewWidth: Int,
         viewHeight: Int
     ): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
-            return handleScrollEvent(event, localX, localY, viewWidth, viewHeight)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> {
+                return handleScrollEvent(event, localX, localY, viewWidth, viewHeight)
+            }
+
+            MotionEvent.ACTION_HOVER_MOVE -> {
+                val session = sessionProvider() ?: return false
+                if (viewWidth <= 0 || viewHeight <= 0) return false
+                val vidW = session.videoWidth
+                val vidH = session.videoHeight
+                if (vidW <= 0 || vidH <= 0) return false
+                val (vx, vy) = mapPointToVideo(localX, localY, viewWidth, viewHeight, vidW, vidH)
+                session.sendTouch(
+                    action = MotionEvent.ACTION_HOVER_MOVE,
+                    pointerId = ScrcpyProtocol.POINTER_ID_MOUSE,
+                    x = vx,
+                    y = vy,
+                    width = vidW,
+                    height = vidH,
+                    pressure = 0f,
+                    actionButton = 0,
+                    buttons = 0
+                )
+                return true
+            }
+
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                val session = sessionProvider() ?: return false
+                val actionBtn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) event.actionButton else 0
+                val handledMask = actionBtn and (
+                    MotionEvent.BUTTON_SECONDARY or
+                        MotionEvent.BUTTON_TERTIARY or
+                        MotionEvent.BUTTON_BACK or
+                        MotionEvent.BUTTON_FORWARD
+                    )
+                if (handledMask == 0) return false
+                val now = clockMs()
+                val alreadyHandled = (lastHandledExtraButtonMask and handledMask) != 0 &&
+                    (now - lastHandledExtraButtonMs) < 50L
+                if (!alreadyHandled) {
+                    lastHandledExtraButtonMask = handledMask
+                    lastHandledExtraButtonMs = now
+                    when (actionBtn) {
+                        MotionEvent.BUTTON_SECONDARY -> session.sendBackOrWake()
+                        MotionEvent.BUTTON_TERTIARY -> session.sendKeyPress(KeyEvent.KEYCODE_HOME)
+                        MotionEvent.BUTTON_BACK -> session.sendBackOrWake()
+                        MotionEvent.BUTTON_FORWARD -> session.sendKeyPress(KeyEvent.KEYCODE_FORWARD)
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                val actionBtn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) event.actionButton else 0
+                if ((actionBtn and (MotionEvent.BUTTON_BACK or MotionEvent.BUTTON_FORWARD)) != 0) {
+                    return true
+                }
+            }
         }
         return false
     }
@@ -972,11 +1059,14 @@ class DesktopInputMapper(
         if (rawH == 0f && rawV == 0f) return false
 
         lastScrollTimeMs = clockMs()
-        abortAnyActiveOrPendingTouch(session, localX, localY, viewWidth, viewHeight, vidW, vidH)
+        val isDominantHorizontal = abs(rawH) > abs(rawV) * 1.15f
+        abortAnyActiveOrPendingTouch(
+            session, localX, localY, viewWidth, viewHeight, vidW, vidH,
+            cancelHorizontalScroll = !isDominantHorizontal
+        )
 
         // In phone app & mirror modes (Amazon, Instagram, Play Store), horizontal carousels & ViewPager2
         // ignore mouse AXIS_HSCROLL. Drive them with our continuous, click-proof horizontal finger!
-        val isDominantHorizontal = abs(rawH) > abs(rawV) * 1.15f
         if (isDominantHorizontal) {
             // In Android MotionEvent, positive AXIS_HSCROLL scrolls right -> finger drags LEFT (dx < 0)
             val stepDxVideo = -scaleScrollDelta(rawH) * HORIZONTAL_WHEEL_VIDEO_PX_PER_UNIT
@@ -1029,55 +1119,76 @@ class DesktopInputMapper(
         val keyCode = event.keyCode
         val isDown = event.action == KeyEvent.ACTION_DOWN
         val ctrl = event.isCtrlPressed
-        val alt = event.isAltPressed
+        val hasLeftAltBit = (event.metaState and KeyEvent.META_ALT_LEFT_ON) != 0
+        val hasRightAltBit = (event.metaState and KeyEvent.META_ALT_RIGHT_ON) != 0
+        val leftAlt = hasLeftAltBit || (event.isAltPressed && !hasRightAltBit)
+
+        if (keyCode in consumedShortcutKeyCodes) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                consumedShortcutKeyCodes.remove(keyCode)
+                return true
+            }
+            if (isDown && event.repeatCount > 0) {
+                return true
+            }
+        }
 
         if (isDown && event.repeatCount == 0) {
-            if (ctrl && !alt) {
+            if (ctrl && !leftAlt && !hasRightAltBit) {
                 when (keyCode) {
                     KeyEvent.KEYCODE_C -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         onCopyRequested(false)
                         return true
                     }
 
                     KeyEvent.KEYCODE_X -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         onCopyRequested(true)
                         return true
                     }
 
                     KeyEvent.KEYCODE_V -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         onPasteRequested()
                         return true
                     }
                 }
             }
-            if (alt && !ctrl) {
+            if (leftAlt && !ctrl) {
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         session.sendBackOrWake()
                         return true
                     }
 
                     KeyEvent.KEYCODE_H -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         session.sendKeyPress(KeyEvent.KEYCODE_HOME)
                         return true
                     }
 
                     KeyEvent.KEYCODE_S -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         session.sendKeyPress(KeyEvent.KEYCODE_APP_SWITCH)
                         return true
                     }
 
                     KeyEvent.KEYCODE_R -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         session.rotateDevice()
                         return true
                     }
 
                     KeyEvent.KEYCODE_N -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         session.expandNotifications()
                         return true
                     }
 
                     KeyEvent.KEYCODE_O -> {
+                        consumedShortcutKeyCodes.add(keyCode)
                         onTogglePhoneScreenShortcut()
                         return true
                     }
@@ -1085,8 +1196,13 @@ class DesktopInputMapper(
             }
         }
 
+        if (isDown && NON_TEXT_KEYCODES.contains(keyCode)) {
+            pendingDeadAccent = 0
+        }
+
         // Handle printable characters + Spanish dead-key accent composition (´ + a -> á, ¨ + u -> ü)
-        if (!ctrl && !alt && !event.isMetaPressed && !NON_TEXT_KEYCODES.contains(keyCode)) {
+        // Allow META_ALT_RIGHT_ON (AltGr) for Spanish symbols (@, #, €, \, |, ~, [, ], {, }).
+        if (!ctrl && !leftAlt && !event.isMetaPressed && !NON_TEXT_KEYCODES.contains(keyCode)) {
             val rawUnicode = event.unicodeChar
             if ((rawUnicode and KeyCharacterMap.COMBINING_ACCENT) != 0) {
                 if (isDown) {
@@ -1158,7 +1274,21 @@ class DesktopInputMapper(
             }
         }
 
-        private fun safeAxisValue(event: MotionEvent, axis: Int): Float {
+        private fun safeSummedAxisValue(event: MotionEvent, axis: Int): Float {
+        var total = 0f
+        val hist = event.historySize
+        for (h in 0 until hist) {
+            total += try {
+                event.getHistoricalAxisValue(axis, h)
+            } catch (_: Exception) {
+                0f
+            }
+        }
+        total += safeAxisValue(event, axis)
+        return total
+    }
+
+    private fun safeAxisValue(event: MotionEvent, axis: Int): Float {
             return try {
                 event.getAxisValue(axis)
             } catch (_: Throwable) {

@@ -46,9 +46,8 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --parallel --build-cache
 
-      - name: Run Android Lint (advisory)
-        continue-on-error: true
-        run: gradle lintDebug --parallel --build-cache --continue
+      - name: Run Android Lint
+        run: gradle lintDebug --parallel --build-cache
 
       - name: Upload test and lint reports
         if: always()

@@ -15,16 +15,19 @@ import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
+import android.widget.Toast
 import com.foldlink.app.R
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.CompanionNotifEvent
 import com.foldlink.app.companion.NotifAccessState
+import com.foldlink.app.companion.NotifActionResult
 import com.foldlink.app.companion.NotifAppIcon
 import com.foldlink.app.companion.PhoneCallState
 import com.foldlink.app.companion.PhoneMediaMetadata
@@ -36,8 +39,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -87,7 +93,9 @@ class PhoneNotificationSyncManager(
     private val shadeAdapter: HostNotificationShadeAdapter =
         if (context != null) AndroidHostNotificationShadeAdapter(context, onMediaControl) else NoOpHostNotificationShadeAdapter,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-    private val disconnectGraceMs: Long = DISCONNECT_GRACE_MS
+    private val disconnectGraceMs: Long = DISCONNECT_GRACE_MS,
+    private val onSendActionWithDisplay: ((key: String, actionIndex: Int, replyText: String?, displayId: Int?) -> Unit)? = null,
+    private val activeDisplayIdProvider: () -> Int? = { null }
 ) {
 
     private val lock = Any()
@@ -95,7 +103,9 @@ class PhoneNotificationSyncManager(
     private val activeMap = LinkedHashMap<String, PhoneNotification>()
     private val shadePostedKeys = HashSet<String>()
     private val shadePostedSummaries = HashSet<String>()
-    private val programmaticCancels = ConcurrentHashMap.newKeySet<String>()
+    private val pendingSummaryPkgs = HashSet<String>()
+    private val programmaticCancels = ConcurrentHashMap<String, Long>()
+    private val optimisticActionBackups = ConcurrentHashMap<String, PhoneNotification>()
     private val cachedIconFiles = ConcurrentHashMap<String, File>()
     private val appNamesByPkg = ConcurrentHashMap<String, String>()
     private val syncSnapshotKeys = HashSet<String>()
@@ -129,6 +139,11 @@ class PhoneNotificationSyncManager(
 
     private val _cachedIconRevision = MutableStateFlow(0)
     val cachedIconRevision: StateFlow<Int> = _cachedIconRevision.asStateFlow()
+
+    private val _actionErrors = MutableSharedFlow<NotifActionResult>(extraBufferCapacity = 8)
+    val actionErrors: SharedFlow<NotifActionResult> = _actionErrors.asSharedFlow()
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     init {
         shadeAdapter.ensureChannels()
@@ -222,7 +237,7 @@ class PhoneNotificationSyncManager(
                     .map { it.key }
                 cellularKeys.forEach { key ->
                     if (shadePostedKeys.remove(key)) {
-                        programmaticCancels.add(key)
+                        markProgrammaticCancel(key)
                         shadeAdapter.cancelNotification(key)
                     }
                 }
@@ -239,6 +254,7 @@ class PhoneNotificationSyncManager(
                 synchronized(lock) {
                     inSyncBatch = true
                     syncSnapshotKeys.clear()
+                    pendingSummaryPkgs.clear()
                 }
             }
 
@@ -246,11 +262,33 @@ class PhoneNotificationSyncManager(
             is CompanionNotifEvent.Removed -> handleRemoved(event.removed.key)
             is CompanionNotifEvent.SyncEnd -> handleSyncEnd(event.activeKeys)
             is CompanionNotifEvent.ActionResult -> {
-                if (!event.result.ok) {
+                if (event.result.ok) {
+                    optimisticActionBackups.remove(event.result.key)
+                } else {
                     DiagnosticLogBuffer.w(
                         TAG,
                         "NOTIF_ACTION failed key=${event.result.key}: ${event.result.error ?: "unknown"}"
                     )
+                    val backup = optimisticActionBackups.remove(event.result.key)
+                    if (backup != null) {
+                        synchronized(lock) {
+                            if (activeMap.containsKey(event.result.key)) {
+                                activeMap[event.result.key] = backup
+                                publishStatesLocked()
+                                if (syncEnabled && syncToSystemShade && !shouldSuppressInShade(backup)) {
+                                    postChildAndSummaryLocked(backup)
+                                }
+                            }
+                        }
+                    }
+                    _actionErrors.tryEmit(event.result)
+                    context?.let { ctx ->
+                        val msg = event.result.error?.takeIf { it.isNotBlank() }
+                            ?: "Notification action failed"
+                        mainHandler.post {
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
 
@@ -261,11 +299,20 @@ class PhoneNotificationSyncManager(
     }
 
     fun triggerActionFromShade(key: String, actionIndex: Int, replyText: String?) {
-        onSendAction(key, actionIndex, replyText)
+        val showsUi = synchronized(lock) {
+            activeMap[key]?.actions?.firstOrNull { it.index == actionIndex }?.showsUi == true
+        }
+        val displayId = if (showsUi) activeDisplayIdProvider() else null
+        if (onSendActionWithDisplay != null) {
+            onSendActionWithDisplay.invoke(key, actionIndex, replyText, displayId)
+        } else {
+            onSendAction(key, actionIndex, replyText)
+        }
         if (!replyText.isNullOrBlank()) {
             // Re-post optimistically with silent flag so Android's inline RemoteInput spinner stops.
             synchronized(lock) {
                 val existing = activeMap[key] ?: return@synchronized
+                optimisticActionBackups.putIfAbsent(key, existing)
                 val updatedMessages = if (existing.messages.isNotEmpty()) {
                     existing.messages + com.foldlink.app.companion.NotifMessageEntry(
                         sender = "Me",
@@ -309,10 +356,23 @@ class PhoneNotificationSyncManager(
     }
 
     fun dismissFromShade(key: String) {
-        if (programmaticCancels.remove(key)) {
+        if (consumeProgrammaticCancel(key)) {
             return
         }
         removeInternal(key, sendToCompanion = true)
+    }
+
+    private fun markProgrammaticCancel(key: String) {
+        val now = System.currentTimeMillis()
+        if (programmaticCancels.size > 128) {
+            programmaticCancels.entries.removeIf { (_, ts) -> (now - ts) > PROGRAMMATIC_CANCEL_TTL_MS }
+        }
+        programmaticCancels[key] = now
+    }
+
+    private fun consumeProgrammaticCancel(key: String): Boolean {
+        val ts = programmaticCancels.remove(key) ?: return false
+        return (System.currentTimeMillis() - ts) <= PROGRAMMATIC_CANCEL_TTL_MS
     }
 
     fun dismissAppGroupFromShade(pkg: String) {
@@ -355,9 +415,11 @@ class PhoneNotificationSyncManager(
             val prev = activeMap[notif.key]
             val resolvedMedia = if (notif.media != null &&
                 notif.media.artB64 == null &&
+                !notif.media.artCleared &&
+                notif.media.hasArt != false &&
                 prev?.media?.artB64 != null
             ) {
-                notif.media.copy(artB64 = prev.media.artB64)
+                notif.media.copy(artB64 = prev.media.artB64, hasArt = true)
             } else {
                 notif.media
             }
@@ -379,7 +441,7 @@ class PhoneNotificationSyncManager(
             } else {
                 shadeAdapter.releaseMediaSession(notif.key)
                 if (shadePostedKeys.remove(notif.key)) {
-                    programmaticCancels.add(notif.key)
+                    markProgrammaticCancel(notif.key)
                     shadeAdapter.cancelNotification(notif.key)
                     refreshShadeSummaryLocked(notif.pkg)
                 }
@@ -396,13 +458,15 @@ class PhoneNotificationSyncManager(
         synchronized(lock) {
             inSyncBatch = false
             syncSnapshotKeys.clear()
+            val deferredSummaries = pendingSummaryPkgs.toList()
+            pendingSummaryPkgs.clear()
             val staleKeys = activeMap.keys.filter { it !in keepSet }
-            val touchedPkgs = HashSet<String>()
+            val touchedPkgs = HashSet<String>(deferredSummaries)
             staleKeys.forEach { key ->
                 val removed = activeMap.remove(key)
                 removed?.let { touchedPkgs.add(it.pkg) }
                 if (shadePostedKeys.remove(key)) {
-                    programmaticCancels.add(key)
+                    markProgrammaticCancel(key)
                     shadeAdapter.cancelNotification(key)
                 } else if (removed?.media != null) {
                     shadeAdapter.releaseMediaSession(key)
@@ -410,6 +474,8 @@ class PhoneNotificationSyncManager(
             }
             if (staleKeys.isNotEmpty()) {
                 publishStatesLocked()
+            }
+            if (syncEnabled && syncToSystemShade) {
                 touchedPkgs.forEach { pkg -> refreshShadeSummaryLocked(pkg) }
             }
         }
@@ -417,10 +483,11 @@ class PhoneNotificationSyncManager(
 
     private fun removeInternal(key: String, sendToCompanion: Boolean) {
         synchronized(lock) {
+            optimisticActionBackups.remove(key)
             val removed = activeMap.remove(key)
             val hadShade = shadePostedKeys.remove(key)
             if (hadShade) {
-                programmaticCancels.add(key)
+                markProgrammaticCancel(key)
                 shadeAdapter.cancelNotification(key)
             } else if (removed?.media != null) {
                 shadeAdapter.releaseMediaSession(key)
@@ -452,8 +519,9 @@ class PhoneNotificationSyncManager(
     private fun clearAllShadeNotificationsLocked() {
         val keys = shadePostedKeys.toList()
         shadePostedKeys.clear()
+        pendingSummaryPkgs.clear()
         keys.forEach { key ->
-            programmaticCancels.add(key)
+            markProgrammaticCancel(key)
             shadeAdapter.cancelNotification(key)
         }
         val pkgs = shadePostedSummaries.toList()
@@ -464,30 +532,72 @@ class PhoneNotificationSyncManager(
         shadeAdapter.releaseAllMediaSessions()
     }
 
+    private fun shadePriorityScore(notif: PhoneNotification): Int {
+        return when {
+            notif.kind == PhoneNotifKind.CALL -> 4
+            isMediaNotification(notif) -> 3
+            !notif.isSilent && !notif.isSyncSnapshot -> 2
+            else -> 1
+        }
+    }
+
     private fun repostAllActiveToShade() {
         synchronized(lock) {
-            val items = activeMap.values.toList()
+            val items = activeMap.values
+                .filter { !shouldSuppressInShade(it) }
+                .sortedWith(
+                    compareByDescending<PhoneNotification> { shadePriorityScore(it) }
+                        .thenByDescending { it.whenMs }
+                )
+                .take(MAX_SHADE_NOTIFICATIONS)
+            val touchedPkgs = HashSet<String>()
             items.forEach { notif ->
-                if (!shouldSuppressInShade(notif)) {
-                    postChildAndSummaryLocked(notif)
-                }
+                val channelId = selectChannelId(notif)
+                val appIconFile = resolveAppIconFile(notif.pkg)
+                shadeAdapter.postNotification(notif, channelId, appIconFile)
+                shadePostedKeys.add(notif.key)
+                touchedPkgs.add(notif.pkg)
             }
+            touchedPkgs.forEach { refreshShadeSummaryLocked(it) }
         }
     }
 
     private fun postChildAndSummaryLocked(notif: PhoneNotification) {
+        if (notif.key !in shadePostedKeys && (shadePostedKeys.size + shadePostedSummaries.size) >= MAX_SHADE_NOTIFICATIONS) {
+            val victim = shadePostedKeys
+                .mapNotNull { activeMap[it] }
+                .filter { it.kind != PhoneNotifKind.CALL && !isMediaNotification(it) }
+                .minWithOrNull(compareBy<PhoneNotification> { shadePriorityScore(it) }.thenBy { it.whenMs })
+            if (victim != null && shadePriorityScore(notif) >= shadePriorityScore(victim)) {
+                if (shadePostedKeys.remove(victim.key)) {
+                    markProgrammaticCancel(victim.key)
+                    shadeAdapter.cancelNotification(victim.key)
+                    if (!inSyncBatch) {
+                        refreshShadeSummaryLocked(victim.pkg)
+                    } else {
+                        pendingSummaryPkgs.add(victim.pkg)
+                    }
+                }
+            } else if (shadePriorityScore(notif) <= 1) {
+                return
+            }
+        }
         val channelId = selectChannelId(notif)
         val appIconFile = resolveAppIconFile(notif.pkg)
         shadeAdapter.postNotification(notif, channelId, appIconFile)
         shadePostedKeys.add(notif.key)
-        refreshShadeSummaryLocked(notif.pkg)
+        if (inSyncBatch) {
+            pendingSummaryPkgs.add(notif.pkg)
+        } else {
+            refreshShadeSummaryLocked(notif.pkg)
+        }
     }
 
     private fun refreshShadeSummaryLocked(pkg: String) {
         val itemsForPkg = activeMap.values
             .filter { it.pkg == pkg && it.key in shadePostedKeys && !isMediaNotification(it) }
             .sortedByDescending { it.whenMs }
-        if (itemsForPkg.isEmpty()) {
+        if (itemsForPkg.size < 2) {
             if (shadePostedSummaries.remove(pkg)) {
                 shadeAdapter.cancelAppSummary(pkg)
             }
@@ -521,6 +631,8 @@ class PhoneNotificationSyncManager(
     companion object {
         private const val TAG = "PhoneNotifSync"
         const val DISCONNECT_GRACE_MS = 12_000L
+        private const val MAX_SHADE_NOTIFICATIONS = 45
+        private const val PROGRAMMATIC_CANCEL_TTL_MS = 15_000L
 
         const val CHANNEL_NORMAL = "foldlink_phone_normal"
         const val CHANNEL_SILENT = "foldlink_phone_silent"
@@ -680,7 +792,7 @@ class AndroidHostNotificationShadeAdapter(
         releaseMediaSession(notif.key)
 
         val largeBmp = decodeBase64Bitmap(notif.largeIconB64)
-        val bigPicBmp = decodeBase64Bitmap(notif.bigPicB64)
+        val bigPicBmp = decodeBoundedBigPicture(notif.bigPicB64, maxWidth = 450, maxHeight = 250)
 
         val builder = Notification.Builder(context, channelId)
             .setSubText(notif.appName)
@@ -688,6 +800,11 @@ class AndroidHostNotificationShadeAdapter(
             .setContentText(notif.text.ifBlank { notif.bigText ?: "" })
             .setShowWhen(notif.showWhen)
             .setUsesChronometer(notif.chronometer)
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && notif.chronometer) {
+                    setChronometerCountDown(notif.chronometerCountDown)
+                }
+            }
             .setOngoing(notif.isOngoing)
             .setAutoCancel(!notif.isOngoing)
             .setOnlyAlertOnce(notif.isSilent || notif.isSyncSnapshot)
@@ -1074,6 +1191,7 @@ class AndroidHostNotificationShadeAdapter(
             val ri = action.remoteInput
             val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                 this.action = NotificationActionReceiver.ACTION_NOTIF_ACTION
+                data = Uri.fromParts("foldlink-action", "${notif.key}:${action.index}", null)
                 putExtra(NotificationActionReceiver.EXTRA_KEY, notif.key)
                 putExtra(NotificationActionReceiver.EXTRA_ACTION_INDEX, action.index)
                 if (ri != null) {
@@ -1178,6 +1296,7 @@ class AndroidHostNotificationShadeAdapter(
     ): Notification.Action {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_NOTIF_MEDIA_CONTROL
+            data = Uri.fromParts("foldlink-media", "$key:$mediaAction", null)
             putExtra(NotificationActionReceiver.EXTRA_KEY, key)
             putExtra(NotificationActionReceiver.EXTRA_MEDIA_ACTION, mediaAction)
         }
@@ -1197,6 +1316,7 @@ class AndroidHostNotificationShadeAdapter(
 
     private fun buildTapPendingIntent(key: String, pkg: String, appName: String): PendingIntent {
         val intent = Intent(context, NotificationTapActivity::class.java).apply {
+            data = Uri.fromParts("foldlink-tap", key, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(NotificationTapActivity.EXTRA_NOTIF_KEY, key)
             putExtra(NotificationTapActivity.EXTRA_PACKAGE_NAME, pkg)
@@ -1213,6 +1333,7 @@ class AndroidHostNotificationShadeAdapter(
     private fun buildDismissPendingIntent(key: String): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_NOTIF_DISMISSED
+            data = Uri.fromParts("foldlink-dismiss", key, null)
             putExtra(NotificationActionReceiver.EXTRA_KEY, key)
         }
         return PendingIntent.getBroadcast(
@@ -1226,6 +1347,7 @@ class AndroidHostNotificationShadeAdapter(
     private fun buildDismissAppGroupPendingIntent(pkg: String): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_NOTIF_DISMISS_APP
+            data = Uri.fromParts("foldlink-dismiss-app", pkg, null)
             putExtra(NotificationActionReceiver.EXTRA_PKG, pkg)
         }
         return PendingIntent.getBroadcast(
@@ -1234,6 +1356,50 @@ class AndroidHostNotificationShadeAdapter(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun decodeBoundedBigPicture(b64: String?, maxWidth: Int, maxHeight: Int): Bitmap? {
+        if (b64.isNullOrBlank()) return null
+        return try {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sampleSize = 1
+            if (bounds.outWidth > maxWidth || bounds.outHeight > maxHeight) {
+                var halfW = bounds.outWidth / 2
+                var halfH = bounds.outHeight / 2
+                while ((halfW / sampleSize) >= maxWidth && (halfH / sampleSize) >= maxHeight) {
+                    sampleSize *= 2
+                }
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+            val w = decoded.width
+            val h = decoded.height
+            if (w <= maxWidth && h <= maxHeight) {
+                return if (decoded.config == Bitmap.Config.RGB_565) {
+                    decoded
+                } else {
+                    decoded.copy(Bitmap.Config.RGB_565, false).also { decoded.recycle() }
+                }
+            }
+            val scale = minOf(maxWidth.toFloat() / w, maxHeight.toFloat() / h)
+            val targetW = (w * scale).toInt().coerceAtLeast(1)
+            val targetH = (h * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            if (scaled.config == Bitmap.Config.RGB_565) {
+                scaled
+            } else {
+                scaled.copy(Bitmap.Config.RGB_565, false).also { scaled.recycle() }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun decodeBase64Bitmap(b64: String?): Bitmap? {

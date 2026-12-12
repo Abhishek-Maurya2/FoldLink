@@ -149,24 +149,25 @@ class PhoneNotificationSyncManagerTest {
         assertEquals("fl_app:com.google.android.youtube", PhoneNotificationSyncManager.groupKeyForPackage("com.google.android.youtube"))
         assertFalse(shade.postedChildren.containsKey("wa-summary"))
         assertEquals(2, shade.postedSummaries["com.whatsapp"]?.size)
-        assertEquals(1, shade.postedSummaries["com.google.android.youtube"]?.size)
+        // Single-item app group does NOT post a redundant summary notification
+        assertFalse(shade.postedSummaries.containsKey("com.google.android.youtube"))
 
-        // Remove YouTube notification -> YouTube summary must be cancelled immediately while WhatsApp stays intact
+        // Remove YouTube notification -> WhatsApp stays intact
         manager.handleCompanionEvent(
             CompanionNotifEvent.Removed(com.foldlink.app.companion.NotifRemoved("yt-1", "com.google.android.youtube", 1))
         )
         assertFalse(shade.postedSummaries.containsKey("com.google.android.youtube"))
-        assertTrue(shade.cancelledSummaryPkgs.contains("com.google.android.youtube"))
         assertEquals(1, manager.groupedNotifications.value.size)
 
         // Programmatic cancel from NOTIF_REMOVED must NOT echo NOTIF_DISMISS back to phone
         manager.dismissFromShade("yt-1")
         assertTrue(dismissedKeys.isEmpty())
 
-        // User swipe from shade DOES send NOTIF_DISMISS
+        // User swipe from shade DOES send NOTIF_DISMISS; 1 remaining item cancels WhatsApp summary
         manager.dismissFromShade("wa-1")
         assertEquals(listOf("wa-1"), dismissedKeys)
         assertEquals(1, manager.groupedNotifications.value.first().count)
+        assertFalse(shade.postedSummaries.containsKey("com.whatsapp"))
     }
 
     @Test
@@ -291,28 +292,29 @@ class PhoneNotificationSyncManagerTest {
         // In-app NotificationCenterPanel still groups all active notifications
         assertEquals(1, manager.groupedNotifications.value.size)
 
-        // Same track update AND track-2 on same album omitting artB64 both preserve cached album art
+        // Same track update preserving art (hasArt = true) retains cached album art
         manager.handleCompanionEvent(
             CompanionNotifEvent.Post(
-                mediaNotif.copy(media = spotifyMedia.copy(positionMs = 30_000L, playbackState = 2, artB64 = null))
+                mediaNotif.copy(media = spotifyMedia.copy(positionMs = 30_000L, playbackState = 2, artB64 = null, hasArt = true))
             )
         )
         assertEquals("QVJU", shade.postedChildren["sp-1"]?.first?.media?.artB64)
 
+        // New track without art (hasArt = false / artCleared = true) clears stale album art
         manager.handleCompanionEvent(
             CompanionNotifEvent.Post(
-                mediaNotif.copy(media = spotifyMedia.copy(title = "Reunion", positionMs = 0L, playbackState = 3, artB64 = null))
+                mediaNotif.copy(media = spotifyMedia.copy(title = "Reunion", positionMs = 0L, playbackState = 3, artB64 = null, hasArt = false, artCleared = true))
             )
         )
-        assertEquals("QVJU", shade.postedChildren["sp-1"]?.first?.media?.artB64)
+        assertEquals(null, shade.postedChildren["sp-1"]?.first?.media?.artB64)
 
-        // Posting a non-media notification for the same package summarizes ONLY the non-media notification
+        // Posting a single non-media notification does not post a summary (< 2 items)
         manager.handleCompanionEvent(
             CompanionNotifEvent.Post(
                 sampleNotif("sp-alert", "com.spotify.music", "Spotify", kind = PhoneNotifKind.NORMAL)
             )
         )
-        assertEquals(listOf("sp-alert"), shade.postedSummaries["com.spotify.music"]?.map { it.key })
+        assertFalse(shade.postedSummaries.containsKey("com.spotify.music"))
 
         // Media control forwarding
         manager.triggerMediaControl("sp-1", PhoneNotificationSyncManager.MEDIA_ACTION_SEEK, 60_000L)

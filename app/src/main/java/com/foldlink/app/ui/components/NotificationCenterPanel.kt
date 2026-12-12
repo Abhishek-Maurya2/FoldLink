@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.session.PlaybackState
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -52,16 +53,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -100,6 +102,7 @@ fun NotificationCenterPanel(
     onDismissNotification: (key: String) -> Unit,
     onRefreshNotifications: () -> Unit,
     onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> },
+    cachedIconRevision: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val s = LocalStrings.current
@@ -252,6 +255,7 @@ fun NotificationCenterPanel(
                     val isExpanded = collapsedGroups[group.pkg] != true
                     PhoneAppNotificationGroupCard(
                         group = group,
+                        cachedIconRevision = cachedIconRevision,
                         expanded = isExpanded,
                         onToggleExpanded = {
                             collapsedGroups[group.pkg] = isExpanded
@@ -268,9 +272,34 @@ fun NotificationCenterPanel(
     }
 }
 
+private val notifBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+}
+
+private val notifAppIconCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+}
+
+@Composable
+private fun rememberBase64ImageBitmap(b64: String?): ImageBitmap? {
+    if (b64.isNullOrBlank()) return null
+    var bitmap by remember(b64) { mutableStateOf(notifBitmapCache.get(b64)) }
+    LaunchedEffect(b64) {
+        if (bitmap == null) {
+            val decoded = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(b64) }
+            if (decoded != null) {
+                notifBitmapCache.put(b64, decoded)
+            }
+            bitmap = decoded
+        }
+    }
+    return remember(bitmap) { bitmap?.asImageBitmap() }
+}
+
 @Composable
 private fun PhoneAppNotificationGroupCard(
     group: PhoneAppNotifGroup,
+    cachedIconRevision: Int = 0,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     loadNotifAppIconBitmap: (String) -> Bitmap?,
@@ -279,11 +308,19 @@ private fun PhoneAppNotificationGroupCard(
     onDismissNotification: (key: String) -> Unit,
     onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> }
 ) {
-    val appBmp by produceState<Bitmap?>(initialValue = null, key1 = group.pkg, key2 = group.count) {
-        value = withContext(Dispatchers.IO) {
+    var appBmp by remember(group.pkg, cachedIconRevision) {
+        mutableStateOf(notifAppIconCache.get(group.pkg))
+    }
+    LaunchedEffect(group.pkg, cachedIconRevision) {
+        val loaded = withContext(Dispatchers.IO) {
             loadNotifAppIconBitmap(group.pkg)
         }
+        if (loaded != null) {
+            notifAppIconCache.put(group.pkg, loaded)
+            appBmp = loaded
+        }
     }
+    val appImageBitmap = remember(appBmp) { appBmp?.asImageBitmap() }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -301,9 +338,9 @@ private fun PhoneAppNotificationGroupCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (appBmp != null) {
+                if (appImageBitmap != null) {
                     Image(
-                        bitmap = appBmp!!.asImageBitmap(),
+                        bitmap = appImageBitmap,
                         contentDescription = group.appName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -388,12 +425,8 @@ private fun PhoneNotificationItemCard(
             ?: notif.largeIconB64
             ?: notif.messages.lastOrNull { it.sender != "Me" && !it.senderIconB64.isNullOrBlank() }?.senderIconB64
     }
-    val avatarBmp by produceState<Bitmap?>(initialValue = null, key1 = notif.key, key2 = effectiveAvatarB64) {
-        value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(effectiveAvatarB64) }
-    }
-    val bigPicBmp by produceState<Bitmap?>(initialValue = null, key1 = notif.key, key2 = notif.bigPicB64) {
-        value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(notif.bigPicB64) }
-    }
+    val avatarBmp = rememberBase64ImageBitmap(effectiveAvatarB64)
+    val bigPicBmp = rememberBase64ImageBitmap(notif.bigPicB64)
 
     val replyAction = remember(notif.actions) {
         notif.actions.firstOrNull { it.remoteInput != null }
@@ -494,7 +527,7 @@ private fun PhoneNotificationItemCard(
             ) {
                 if (avatarBmp != null) {
                     Image(
-                        bitmap = avatarBmp!!.asImageBitmap(),
+                        bitmap = avatarBmp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -541,7 +574,21 @@ private fun PhoneNotificationItemCard(
 
                         notif.messages.isNotEmpty() -> {
                             notif.messages.takeLast(4).forEach { msg ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val senderBmp = rememberBase64ImageBitmap(msg.senderIconB64)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (senderBmp != null) {
+                                        Image(
+                                            bitmap = senderBmp,
+                                            contentDescription = msg.sender.takeIf { it.isNotBlank() },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
                                     if (msg.sender.isNotBlank()) {
                                         Text(
                                             text = "${msg.sender}:",
@@ -592,7 +639,7 @@ private fun PhoneNotificationItemCard(
             // BigPicture image preview
             if (bigPicBmp != null) {
                 Image(
-                    bitmap = bigPicBmp!!.asImageBitmap(),
+                    bitmap = bigPicBmp,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -846,9 +893,7 @@ private fun NotificationActionButton(
     action: NotifAction,
     onClick: () -> Unit
 ) {
-    val iconBmp by produceState<Bitmap?>(initialValue = null, key1 = action.iconB64) {
-        value = withContext(Dispatchers.Default) { decodeBase64BitmapSafe(action.iconB64) }
-    }
+    val iconBmp = rememberBase64ImageBitmap(action.iconB64)
     OutlinedButton(
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
@@ -856,7 +901,7 @@ private fun NotificationActionButton(
     ) {
         if (iconBmp != null) {
             Image(
-                bitmap = iconBmp!!.asImageBitmap(),
+                bitmap = iconBmp,
                 contentDescription = null,
                 modifier = Modifier.size(13.dp)
             )
@@ -879,7 +924,7 @@ private fun kindBadgeLabel(notif: PhoneNotification): String? {
         notif.kind == PhoneNotifKind.MEDIA -> s.notifKindMedia
         notif.kind == PhoneNotifKind.PROGRESS -> s.notifKindProgress
         notif.kind == PhoneNotifKind.PINNED || notif.isOngoing -> s.notifKindOngoing
-        notif.isSilent || notif.kind == PhoneNotifKind.SILENT -> s.notifKindSilent
+        notif.kind == PhoneNotifKind.SILENT || (notif.isSilent && !notif.isSyncSnapshot) -> s.notifKindSilent
         else -> null
     }
 }

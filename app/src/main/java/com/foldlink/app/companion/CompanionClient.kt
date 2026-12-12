@@ -66,7 +66,9 @@ data class PhoneMediaMetadata(
     val playbackState: Int = 0,
     val playbackSpeed: Float = 1f,
     val actionsMask: Long = 0L,
-    val artB64: String? = null
+    val artB64: String? = null,
+    val hasArt: Boolean? = null,
+    val artCleared: Boolean = false
 )
 
 data class NotifProgress(
@@ -105,6 +107,7 @@ data class PhoneNotification(
     val whenMs: Long = 0L,
     val showWhen: Boolean = true,
     val chronometer: Boolean = false,
+    val chronometerCountDown: Boolean = false,
     val accentColor: Int = 0,
     val visibility: Int = 0,
     val title: String = "",
@@ -329,13 +332,21 @@ class CompanionClient {
         })
     }
 
-    fun sendNotifAction(key: String, actionIndex: Int, replyText: String? = null) {
+    fun sendNotifAction(
+        key: String,
+        actionIndex: Int,
+        replyText: String? = null,
+        displayId: Int? = null
+    ) {
         sendCommand(JSONObject().apply {
             put("cmd", "NOTIF_ACTION")
             put("key", key)
             put("actionIndex", actionIndex)
             if (replyText != null) {
                 put("replyText", replyText)
+            }
+            if (displayId != null && displayId >= 0) {
+                put("displayId", displayId)
             }
         })
     }
@@ -725,7 +736,9 @@ class CompanionClient {
                     playbackState = mediaObj.optInt("playbackState", 0),
                     playbackSpeed = mediaObj.optDouble("playbackSpeed", 1.0).toFloat(),
                     actionsMask = mediaObj.optLong("actionsMask", 0L),
-                    artB64 = mediaObj.optNullableString("artB64")
+                    artB64 = mediaObj.optNullableString("artB64"),
+                    hasArt = if (mediaObj.has("hasArt") && !mediaObj.isNull("hasArt")) mediaObj.optBoolean("hasArt") else null,
+                    artCleared = mediaObj.optBoolean("artCleared", false)
                 )
             } else {
                 null
@@ -746,6 +759,7 @@ class CompanionClient {
                 whenMs = obj.optLong("whenMs", 0L),
                 showWhen = obj.optBoolean("showWhen", true),
                 chronometer = obj.optBoolean("chronometer", false),
+                chronometerCountDown = obj.optBoolean("chronometerCountDown", false),
                 accentColor = obj.optInt("accentColor", 0),
                 visibility = obj.optInt("visibility", 0),
                 title = obj.optString("title", ""),

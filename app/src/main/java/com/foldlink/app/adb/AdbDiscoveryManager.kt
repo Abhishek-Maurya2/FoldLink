@@ -22,6 +22,7 @@ import java.net.Inet4Address
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 data class DiscoveredUsbDevice(
     val device: UsbDevice,
@@ -96,6 +97,16 @@ class AdbDiscoveryManager(private val context: Context) {
 
     private val mdnsLock = Any()
     private val savedLock = Any()
+    private val discoveryGeneration = AtomicLong(0L)
+    private data class PendingLegacyResolve(
+        val serviceInfo: NsdServiceInfo,
+        val isPairing: Boolean,
+        val targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>,
+        val generation: Long
+    )
+    private val legacyResolveLock = Any()
+    private val legacyResolveQueue = ArrayDeque<PendingLegacyResolve>()
+    private var legacyResolveInFlight = false
     private var multicastLock: WifiManager.MulticastLock? = null
     private var connectListener: NsdManager.DiscoveryListener? = null
     private var pairingListener: NsdManager.DiscoveryListener? = null
@@ -228,18 +239,20 @@ class AdbDiscoveryManager(private val context: Context) {
                 DiagnosticLogBuffer.w(TAG, "MulticastLock unavailable: ${e.message}")
             }
 
-            connectListener = createNsdListener(SERVICE_ADB_TLS_CONNECT, isPairing = false, targetFlow = _wifiConnectDevices)
-            pairingListener = createNsdListener(SERVICE_ADB_TLS_PAIRING, isPairing = true, targetFlow = _wifiPairingDevices)
-            companionListener = createNsdListener(SERVICE_FOLDLINK_COMPANION, isPairing = false, targetFlow = _companionDevices)
+            val gen = discoveryGeneration.get()
+            connectListener = createNsdListener(SERVICE_ADB_TLS_CONNECT, isPairing = false, targetFlow = _wifiConnectDevices, gen = gen)
+            pairingListener = createNsdListener(SERVICE_ADB_TLS_PAIRING, isPairing = true, targetFlow = _wifiPairingDevices, gen = gen)
+            companionListener = createNsdListener(SERVICE_FOLDLINK_COMPANION, isPairing = false, targetFlow = _companionDevices, gen = gen)
 
             listOf(
-                SERVICE_ADB_TLS_CONNECT to connectListener,
-                SERVICE_ADB_TLS_PAIRING to pairingListener,
-                SERVICE_FOLDLINK_COMPANION to companionListener
-            ).forEach { (serviceType, listener) ->
+                Triple(SERVICE_ADB_TLS_CONNECT, connectListener) { connectListener = null },
+                Triple(SERVICE_ADB_TLS_PAIRING, pairingListener) { pairingListener = null },
+                Triple(SERVICE_FOLDLINK_COMPANION, companionListener) { companionListener = null }
+            ).forEach { (serviceType, listener, clearListener) ->
                 try {
                     nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
                 } catch (e: Exception) {
+                    clearListener()
                     DiagnosticLogBuffer.w(TAG, "mDNS start failed ($serviceType): ${e.message}")
                 }
             }
@@ -248,6 +261,11 @@ class AdbDiscoveryManager(private val context: Context) {
 
     fun stopMdnsDiscovery() {
         synchronized(mdnsLock) {
+            discoveryGeneration.incrementAndGet()
+            synchronized(legacyResolveLock) {
+                legacyResolveQueue.clear()
+                legacyResolveInFlight = false
+            }
             listOf(connectListener, pairingListener, companionListener).forEach { l ->
                 l?.let {
                     try {
@@ -282,22 +300,32 @@ class AdbDiscoveryManager(private val context: Context) {
     private fun createNsdListener(
         typeKey: String,
         isPairing: Boolean,
-        targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>
+        targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>,
+        gen: Long
     ): NsdManager.DiscoveryListener {
         return object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                synchronized(mdnsLock) {
+                    when (typeKey) {
+                        SERVICE_ADB_TLS_CONNECT -> connectListener = null
+                        SERVICE_ADB_TLS_PAIRING -> pairingListener = null
+                        SERVICE_FOLDLINK_COMPANION -> companionListener = null
+                    }
+                }
                 DiagnosticLogBuffer.w(TAG, "mDNS start failed ($serviceType): $errorCode")
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                resolveService(typeKey, serviceInfo, isPairing, targetFlow)
+                if (discoveryGeneration.get() != gen) return
+                resolveService(typeKey, serviceInfo, isPairing, targetFlow, gen)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (discoveryGeneration.get() != gen) return
                 val cbKey = "$typeKey|${serviceInfo.serviceName}"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     (activeInfoCallbacks.remove(cbKey) as? NsdManager.ServiceInfoCallback)?.let { cb ->
@@ -329,8 +357,10 @@ class AdbDiscoveryManager(private val context: Context) {
         typeKey: String,
         serviceInfo: NsdServiceInfo,
         isPairing: Boolean,
-        targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>
+        targetFlow: MutableStateFlow<List<DiscoveredWifiDevice>>,
+        gen: Long
     ) {
+        if (discoveryGeneration.get() != gen) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val cbKey = "$typeKey|${serviceInfo.serviceName}"
             if (activeInfoCallbacks.containsKey(cbKey)) return
@@ -340,10 +370,22 @@ class AdbDiscoveryManager(private val context: Context) {
                 }
 
                 override fun onServiceUpdated(info: NsdServiceInfo) {
-                    val addr = info.hostAddresses.firstOrNull { it is Inet4Address }
-                        ?: info.hostAddresses.firstOrNull()
+                    if (discoveryGeneration.get() != gen) {
+                        activeInfoCallbacks.remove(cbKey)
+                        try {
+                            nsdManager.unregisterServiceInfoCallback(this)
+                        } catch (_: Exception) {
+                        }
+                        return
+                    }
+                    val validAddrs = info.hostAddresses.filter { candidate ->
+                        !candidate.isLinkLocalAddress && candidate.hostAddress?.contains('%') != true
+                    }
+                    val addr = validAddrs.firstOrNull { it is Inet4Address }
+                        ?: validAddrs.firstOrNull()
                         ?: return
                     val host = addr.hostAddress ?: return
+                    if (host.contains('%')) return
                     val port = info.port
                     if (port <= 0) return
                     val (did, model) = extractTxtAttributes(info)
@@ -360,6 +402,11 @@ class AdbDiscoveryManager(private val context: Context) {
 
                 override fun onServiceLost() {
                     activeInfoCallbacks.remove(cbKey)
+                    try {
+                        nsdManager.unregisterServiceInfoCallback(this)
+                    } catch (_: Exception) {
+                    }
+                    if (discoveryGeneration.get() != gen) return
                     targetFlow.update { current ->
                         current.filterNot { it.serviceName == serviceInfo.serviceName }
                     }
@@ -377,28 +424,84 @@ class AdbDiscoveryManager(private val context: Context) {
                 DiagnosticLogBuffer.w(TAG, "registerServiceInfoCallback error: ${e.message}")
             }
         } else {
+            synchronized(legacyResolveLock) {
+                legacyResolveQueue.addLast(
+                    PendingLegacyResolve(
+                        serviceInfo = serviceInfo,
+                        isPairing = isPairing,
+                        targetFlow = targetFlow,
+                        generation = gen
+                    )
+                )
+            }
+            drainLegacyResolveQueue()
+        }
+    }
+
+    private fun drainLegacyResolveQueue() {
+        while (true) {
+            val next = synchronized(legacyResolveLock) {
+                if (legacyResolveInFlight) return
+                var candidate: PendingLegacyResolve? = null
+                while (legacyResolveQueue.isNotEmpty()) {
+                    val item = legacyResolveQueue.removeFirst()
+                    if (discoveryGeneration.get() == item.generation) {
+                        candidate = item
+                        break
+                    }
+                }
+                if (candidate == null) return
+                legacyResolveInFlight = true
+                candidate
+            }
+
             @Suppress("DEPRECATION")
             try {
-                nsdManager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                nsdManager.resolveService(next.serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        synchronized(legacyResolveLock) {
+                            legacyResolveInFlight = false
+                        }
+                        drainLegacyResolveQueue()
+                    }
 
                     override fun onServiceResolved(info: NsdServiceInfo) {
-                        val host = info.host?.hostAddress ?: return
-                        val port = info.port
-                        if (port <= 0) return
-                        val (did, model) = extractTxtAttributes(info)
-                        publishResolvedDevice(
-                            serviceName = info.serviceName,
-                            host = host,
-                            port = port,
-                            isPairing = isPairing,
-                            companionDeviceId = did,
-                            model = model,
-                            targetFlow = targetFlow
-                        )
+                        try {
+                            if (discoveryGeneration.get() == next.generation) {
+                                val addr = info.host
+                                val rawHost = addr?.hostAddress
+                                val port = info.port
+                                if (addr != null &&
+                                    !addr.isLinkLocalAddress &&
+                                    rawHost != null &&
+                                    !rawHost.contains('%') &&
+                                    port > 0
+                                ) {
+                                    val (did, model) = extractTxtAttributes(info)
+                                    publishResolvedDevice(
+                                        serviceName = info.serviceName,
+                                        host = rawHost,
+                                        port = port,
+                                        isPairing = next.isPairing,
+                                        companionDeviceId = did,
+                                        model = model,
+                                        targetFlow = next.targetFlow
+                                    )
+                                }
+                            }
+                        } finally {
+                            synchronized(legacyResolveLock) {
+                                legacyResolveInFlight = false
+                            }
+                            drainLegacyResolveQueue()
+                        }
                     }
                 })
+                return
             } catch (e: Exception) {
+                synchronized(legacyResolveLock) {
+                    legacyResolveInFlight = false
+                }
                 DiagnosticLogBuffer.w(TAG, "Legacy resolveService error: ${e.message}")
             }
         }
@@ -468,14 +571,20 @@ class AdbDiscoveryManager(private val context: Context) {
     fun updateSavedCompanionDeviceId(serial: String?, host: String?, companionDeviceId: String) {
         val cleanDid = companionDeviceId.trim()
         if (cleanDid.isBlank()) return
+        val cleanSerial = serial?.trim()?.takeIf { it.isNotBlank() }
+        val cleanHost = host?.trim()?.takeIf { it.isNotBlank() }
         synchronized(savedLock) {
             var changed = false
             var latest: List<SavedWifiEndpoint> = emptyList()
             _savedDevices.update { current ->
+                val hasSerialMatch = cleanSerial != null && current.any { it.id == cleanSerial }
                 current.map { ep ->
-                    val matchesSerial = !serial.isNullOrBlank() && ep.id == serial.trim()
-                    val matchesHost = !host.isNullOrBlank() && ep.host == host.trim()
-                    if ((matchesSerial || matchesHost) && ep.companionDeviceId != cleanDid) {
+                    val matched = if (hasSerialMatch) {
+                        ep.id == cleanSerial
+                    } else {
+                        cleanHost != null && ep.host == cleanHost
+                    }
+                    if (matched && ep.companionDeviceId != cleanDid) {
                         changed = true
                         ep.copy(companionDeviceId = cleanDid)
                     } else {

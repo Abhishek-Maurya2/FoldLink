@@ -64,6 +64,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         fun onNotifSyncStart()
         fun onNotifSyncEnd(activeKeys: List<String>)
         fun onNotifAccessStateChanged(listenerGranted: Boolean)
+        fun hasActiveClients(): Boolean = true
     }
 
     private data class ProgressSnapshot(
@@ -71,7 +72,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val max: Int,
         val indeterminate: Boolean,
         val pct: Float,
+        val contentSig: String,
         val sentAtMs: Long
+    )
+
+    private data class NotifBitmapCacheEntry(
+        val smallIconResult: SmallIconResult?,
+        val largeIconB64: String?,
+        val bigPicB64: String?
     )
 
     private data class ParsedMessage(
@@ -103,6 +111,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val actionsMask: Long,
         val artB64: String?,
         val artHash: String,
+        val hasArt: Boolean,
+        val artCleared: Boolean,
         val lastPositionUpdateElapsedMs: Long
     )
 
@@ -130,10 +140,11 @@ class FoldLinkNotificationListener : NotificationListenerService() {
     private val mediaDedupeMap = ConcurrentHashMap<String, String>()
     private val mediaArtHashMap = ConcurrentHashMap<String, String>()
     private val mediaControllers = ConcurrentHashMap<String, TrackedMedia>()
-    private val destroyedMediaTokens = Collections.newSetFromMap(ConcurrentHashMap<MediaSession.Token, Boolean>())
+    private val destroyedMediaTokens = LruCache<MediaSession.Token, Boolean>(MAX_DESTROYED_TOKENS)
     private val smallIconResCache = LruCache<String, SmallIconResult>(SMALL_ICON_CACHE_SIZE)
+    private val notifBitmapCache = ConcurrentHashMap<String, NotifBitmapCacheEntry>()
 
-    private class PostedTask(private val block: () -> Unit) : Runnable {
+    private class PostedTask(val key: String, private val block: () -> Unit) : Runnable {
         override fun run() = block()
     }
 
@@ -149,12 +160,18 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 val oldestPost = executor.queue.firstOrNull { it is PostedTask }
                 if (oldestPost != null) {
                     executor.queue.remove(oldestPost)
-                } else {
-                    executor.queue.poll()
-                }
-                try {
-                    executor.execute(r)
-                } catch (_: Throwable) {
+                    try {
+                        executor.execute(r)
+                    } catch (_: Throwable) {
+                    }
+                } else if (r !is PostedTask) {
+                    // Never drop removals/sync/media control tasks when queue is full; run inline or wait
+                    try {
+                        executor.queue.put(r)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
@@ -192,10 +209,13 @@ class FoldLinkNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
+        val key = sbn.key ?: return
         val ranking = rankingMap ?: currentRankingSafe()
         if (notifExecutor.isShutdown) return
         try {
-            notifExecutor.execute(PostedTask {
+            // Coalesce pending PostedTask for the same key
+            notifExecutor.queue.removeIf { it is PostedTask && it.key == key }
+            notifExecutor.execute(PostedTask(key) {
                 handleNotificationPosted(sbn, ranking, isSyncSnapshot = false)
             })
         } catch (_: Throwable) {
@@ -210,7 +230,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         if (sbn == null) return
         val key = sbn.key ?: return
         val pkg = sbn.packageName ?: ""
-        removeCachesForKey(key)
+        // Drop any stale pending post for this key and serialize cache mutation on notifExecutor
+        notifExecutor.queue.removeIf { it is PostedTask && it.key == key }
         submitToExecutor {
             removeCachesForKey(key)
             if (!shouldAlwaysIgnorePackage(pkg)) {
@@ -252,12 +273,18 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
     }
 
-    fun executeAction(key: String, actionIndex: Int, replyText: String?): Pair<Boolean, String?> {
+    fun executeAction(
+        key: String,
+        actionIndex: Int,
+        replyText: String?,
+        displayId: Int? = null
+    ): Pair<Boolean, String?> {
         val actions = actionsCache[key] ?: return false to "Notification is no longer active"
         val action = actions.getOrNull(actionIndex) ?: return false to "Action index out of range"
         val pi = action.actionIntent ?: return false to "Action has no PendingIntent"
         return try {
-            val optsBundle = buildActivityOptionsBundle(displayId = null)
+            val showsUi = action.extras?.getBoolean("android.support.action.showsUserInterface", true) ?: true
+            val optsBundle = buildActivityOptionsBundle(displayId = if (showsUi) displayId else null)
             val remoteInputs = action.remoteInputs
             if (replyText != null && !remoteInputs.isNullOrEmpty()) {
                 val fillIntent = Intent()
@@ -443,8 +470,9 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         progressThrottleMap.clear()
         mediaDedupeMap.clear()
         mediaArtHashMap.clear()
-        destroyedMediaTokens.clear()
+        destroyedMediaTokens.evictAll()
         smallIconResCache.evictAll()
+        notifBitmapCache.clear()
         val entries = mediaControllers.values.toList()
         mediaControllers.clear()
         for (entry in entries) {
@@ -459,6 +487,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         progressThrottleMap.remove(key)
         mediaDedupeMap.remove(key)
         mediaArtHashMap.remove(key)
+        notifBitmapCache.remove(key)
         mediaControllers.remove(key)?.let { unregisterMediaController(it) }
     }
 
@@ -503,10 +532,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             template == "android.app.Notification\$CallStyle"
         val isCellularCall = isCall && pkg in CELLULAR_CALL_PACKAGES
 
-        val isMedia = n.category == Notification.CATEGORY_TRANSPORT ||
-            ex.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
-            template == Notification.MediaStyle::class.java.name ||
-            template.endsWith("MediaStyle")
+        val mediaToken = extractMediaToken(ex)
+        val isMediaSessionDestroyed = mediaToken != null && destroyedMediaTokens.get(mediaToken) != null
+        val isMedia = !isMediaSessionDestroyed && (
+            n.category == Notification.CATEGORY_TRANSPORT ||
+                ex.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
+                template == Notification.MediaStyle::class.java.name ||
+                template.endsWith("MediaStyle")
+            )
 
         val progressIndeterminate = ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
         val progressMax = ex.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
@@ -540,7 +573,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             return null
         }
 
-        val actionsList = n.actions?.toList().orEmpty()
+        val actionsList = buildActionsList(n, ex, isCall)
         if (actionsList.isNotEmpty()) {
             actionsCache[key] = actionsList
         } else {
@@ -569,7 +602,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val groupAlertSummary = !isGroupSummary && n.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY
 
         val computedSilent = importanceLow || suppressedByDnd || onlyAlertOnceUpdate || groupAlertSummary
-        val isSilent = isSyncSnapshot || computedSilent || forceSilentUpdate
+        val isSilent = computedSilent || forceSilentUpdate
 
         val kind = when {
             isGroupSummary -> "SUMMARY"
@@ -577,7 +610,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             isMedia -> "MEDIA"
             hasProgress -> "PROGRESS"
             isOngoing -> "PINNED"
-            isSilent -> "SILENT"
+            computedSilent -> "SILENT"
             else -> "NORMAL"
         }
 
@@ -602,18 +635,20 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
         val messages = extractMessagingMessages(ex)
 
-        // Throttle PROGRESS updates
+        // Throttle PROGRESS updates (after extracting title/text/actions so content changes aren't suppressed)
         if (kind == "PROGRESS" && hasProgress && !isSyncSnapshot) {
-            if (!shouldEmitProgress(key, progressVal, progressMax, progressIndeterminate)) {
+            val contentSig = "$title\u0000$text\u0000${subText.orEmpty()}\u0000${actionsList.size}"
+            if (!shouldEmitProgress(key, progressVal, progressMax, progressIndeterminate, contentSig)) {
                 return key
             }
         }
 
+        val hasClients = bridgeHost?.hasActiveClients() ?: true
         val appName = resolveAppName(pkg)
         val pkgCtx = createSafePackageContext(pkg)
 
         // Track MediaController for real media metadata, playback state, and transport controls
-        val trackedMedia = updateTrackedMediaController(key, sbn, rankingMap, ex)
+        val trackedMedia = updateTrackedMediaController(key, sbn, rankingMap, ex, mediaToken)
         val extractedMedia = trackedMedia?.let {
             extractMediaData(
                 key = key,
@@ -621,7 +656,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 controller = it.controller,
                 fallbackTitle = title,
                 fallbackArtist = text,
-                isSyncSnapshot = isSyncSnapshot
+                isSyncSnapshot = isSyncSnapshot,
+                encodeArt = hasClients
             )
         }
 
@@ -674,16 +710,42 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 mediaArtHashMap[key] = extractedMedia.artHash
             } else {
                 mediaArtHashMap.remove(key)
+        notifBitmapCache.remove(key)
             }
         } else {
             mediaArtHashMap.remove(key)
+        notifBitmapCache.remove(key)
         }
 
-        // Images (all bounded & safely recycled)
-        val smallIconResult = n.smallIcon?.let { encodeSmallIcon(pkg, pkgCtx, it) }
-        val largeIconSource = n.getLargeIcon() ?: messages.lastOrNull { it.senderIcon != null }?.senderIcon
-        val largeIconB64 = largeIconSource?.let { encodeLargeIcon(pkgCtx, it) }
-        val bigPicB64 = extractAndEncodeBigPicture(pkgCtx, ex)
+        // Images (all bounded & safely recycled; skipped when no clients are connected or cached on media callback)
+        val smallIconResult: SmallIconResult?
+        val largeIconB64: String?
+        val bigPicB64: String?
+        if (!hasClients) {
+            smallIconResult = null
+            largeIconB64 = null
+            bigPicB64 = null
+        } else {
+            val cachedBmps = if (forceSilentUpdate) notifBitmapCache[key] else null
+            if (cachedBmps != null) {
+                smallIconResult = cachedBmps.smallIconResult
+                largeIconB64 = cachedBmps.largeIconB64
+                bigPicB64 = cachedBmps.bigPicB64
+            } else {
+                smallIconResult = n.smallIcon?.let { encodeSmallIcon(pkg, pkgCtx, it) }
+                val callPersonIcon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    getCallPerson(ex, isCall)?.icon
+                } else {
+                    null
+                }
+                val largeIconSource = n.getLargeIcon()
+                    ?: callPersonIcon
+                    ?: messages.lastOrNull { it.senderIcon != null }?.senderIcon
+                largeIconB64 = largeIconSource?.let { encodeLargeIcon(pkgCtx, it) }
+                bigPicB64 = extractAndEncodeBigPicture(pkgCtx, ex)
+                notifBitmapCache[key] = NotifBitmapCacheEntry(smallIconResult, largeIconB64, bigPicB64)
+            }
+        }
         val senderIconByRef = IdentityHashMap<Icon, String?>()
         val senderIconByKey = HashMap<String, String?>()
 
@@ -691,7 +753,11 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val actionsJson = JSONArray()
         for ((index, action) in actionsList.withIndex()) {
             val actionTitle = action.title?.toString()?.trim().orEmpty()
-            val actionIconB64 = action.getIcon()?.let { encodeActionIcon(pkgCtx, it) }
+            val actionIconB64 = if (hasClients) {
+                action.getIcon()?.let { encodeActionIcon(pkgCtx, it) }
+            } else {
+                null
+            }
             val semanticAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 action.semanticAction
             } else {
@@ -725,6 +791,15 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         val whenMs = n.`when`.takeIf { it > 0L } ?: sbn.postTime
         val showWhen = ex.getBoolean(Notification.EXTRA_SHOW_WHEN, true)
         val chronometer = ex.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        val chronometerCountDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            ex.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false)
+        } else {
+            ex.getBoolean("android.chronometerCountDown", false)
+        }
+
+        if (!hasClients) {
+            return key
+        }
 
         val postJson = JSONObject().apply {
             put("type", "NOTIF_POST")
@@ -742,6 +817,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             put("whenMs", whenMs)
             put("showWhen", showWhen)
             put("chronometer", chronometer)
+            put("chronometerCountDown", chronometerCountDown)
             put("accentColor", n.color)
             put("visibility", n.visibility)
             put("title", title)
@@ -759,8 +835,12 @@ class FoldLinkNotificationListener : NotificationListenerService() {
 
             val msgsArr = JSONArray()
             for (m in messages) {
-                val senderIconB64 = m.senderIcon?.let {
-                    resolveSenderAvatarB64(pkg, pkgCtx, it, senderIconByRef, senderIconByKey)
+                val senderIconB64 = if (hasClients) {
+                    m.senderIcon?.let {
+                        resolveSenderAvatarB64(pkg, pkgCtx, it, senderIconByRef, senderIconByKey)
+                    }
+                } else {
+                    null
                 }
                 msgsArr.put(JSONObject().apply {
                     put("sender", m.sender)
@@ -794,6 +874,10 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                     put("playbackState", extractedMedia.playbackState)
                     put("playbackSpeed", extractedMedia.playbackSpeed.toDouble())
                     put("actionsMask", extractedMedia.actionsMask)
+                    put("hasArt", extractedMedia.hasArt)
+                    if (extractedMedia.artCleared) {
+                        put("artCleared", true)
+                    }
                     if (!extractedMedia.artB64.isNullOrEmpty()) {
                         put("artB64", extractedMedia.artB64)
                     }
@@ -819,21 +903,26 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         key: String,
         value: Int,
         max: Int,
-        indeterminate: Boolean
+        indeterminate: Boolean,
+        contentSig: String
     ): Boolean {
         val now = System.currentTimeMillis()
         val pct = if (!indeterminate && max > 0) (value * 100f) / max else -1f
         val prev = progressThrottleMap[key]
-        val isBoundary = !indeterminate && max > 0 && (value == 0 || value >= max)
+        val enteredBoundary = !indeterminate && max > 0 && prev != null && (
+            (value == 0 && prev.value != 0) ||
+                (value >= max && prev.value < prev.max)
+            )
         val shouldEmit = prev == null ||
-            isBoundary ||
+            enteredBoundary ||
+            contentSig != prev.contentSig ||
             indeterminate != prev.indeterminate ||
             max != prev.max ||
             (now - prev.sentAtMs) >= PROGRESS_THROTTLE_MS ||
             (pct >= 0f && prev.pct >= 0f && abs(pct - prev.pct) >= PROGRESS_MIN_DELTA_PCT)
 
         if (shouldEmit) {
-            progressThrottleMap[key] = ProgressSnapshot(value, max, indeterminate, pct, now)
+            progressThrottleMap[key] = ProgressSnapshot(value, max, indeterminate, pct, contentSig, now)
         }
         return shouldEmit
     }
@@ -846,19 +935,80 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
     }
 
-    private fun getCallPersonName(ex: Bundle, isCall: Boolean): String? {
-        if (!isCall || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    private fun buildActionsList(
+        n: Notification,
+        ex: Bundle,
+        isCall: Boolean
+    ): List<Notification.Action> {
+        val base = n.actions?.toList().orEmpty()
+        if (!isCall) return base
+        val out = ArrayList<Notification.Action>(base.size + 3)
+        out.addAll(base)
+        val existingIntents = HashSet<PendingIntent>(base.size)
+        for (a in base) {
+            a.actionIntent?.let { existingIntents.add(it) }
+        }
+        val callSpecs = listOf(
+            Triple(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Notification.EXTRA_ANSWER_INTENT else "android.answerIntent",
+                "Answer",
+                true
+            ),
+            Triple(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Notification.EXTRA_DECLINE_INTENT else "android.declineIntent",
+                "Decline",
+                false
+            ),
+            Triple(
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Notification.EXTRA_HANG_UP_INTENT else "android.hangUpIntent",
+                "Hang up",
+                false
+            )
+        )
+        for ((extraKey, title, showsUi) in callSpecs) {
+            val pi = getParcelableCompat(ex, extraKey, PendingIntent::class.java) ?: continue
+            if (!existingIntents.add(pi)) continue
+            @Suppress("DEPRECATION")
+            val action = Notification.Action.Builder(null, title, pi)
+                .setShowsUserInterface(showsUi)
+                .build()
+            out.add(action)
+        }
+        return out
+    }
+
+    private fun <T : Parcelable> getParcelableCompat(ex: Bundle, key: String, clazz: Class<T>): T? {
         return try {
-            val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ex.getParcelable(Notification.EXTRA_CALL_PERSON, android.app.Person::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ex.getParcelable(key, clazz)
             } else {
                 @Suppress("DEPRECATION")
-                ex.getParcelable(Notification.EXTRA_CALL_PERSON) as? android.app.Person
+                val raw = ex.getParcelable<Parcelable>(key)
+                if (clazz.isInstance(raw)) clazz.cast(raw) else null
             }
-            person?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun getCallPerson(ex: Bundle, isCall: Boolean): android.app.Person? {
+        if (!isCall || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Notification.EXTRA_CALL_PERSON
+        } else {
+            "android.callPerson"
+        }
+        return getParcelableCompat(ex, key, android.app.Person::class.java)
+    }
+
+    private fun getCallPersonName(ex: Bundle, isCall: Boolean): String? {
+        if (!isCall || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return getCallPerson(ex, isCall)?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun getMessagingPerson(ex: Bundle): android.app.Person? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return getParcelableCompat(ex, Notification.EXTRA_MESSAGING_PERSON, android.app.Person::class.java)
     }
 
     private fun extractInboxLines(ex: Bundle): List<String> {
@@ -884,6 +1034,10 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
         if (raw.isNullOrEmpty()) return emptyList()
 
+        val selfPerson = getMessagingPerson(ex)
+        val selfName = selfPerson?.name?.toString()?.trim().orEmpty()
+        val selfIcon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) selfPerson?.icon else null
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 val parsed = Notification.MessagingStyle.Message.getMessagesFromBundleArray(raw)
@@ -891,14 +1045,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                     return parsed.takeLast(MAX_MESSAGING_MESSAGES).map { msg ->
                         @Suppress("DEPRECATION")
                         val legacySender = msg.sender?.toString()?.trim()
-                        val sender = msg.senderPerson?.name?.toString()?.trim()
-                            ?: legacySender
-                            ?: ""
+                        val sender = msg.senderPerson?.name?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: legacySender?.takeIf { it.isNotEmpty() }
+                            ?: selfName
                         ParsedMessage(
                             sender = sender,
                             text = msg.text?.toString()?.trim().orEmpty(),
                             timeMs = msg.timestamp,
-                            senderIcon = msg.senderPerson?.icon
+                            senderIcon = msg.senderPerson?.icon ?: if (sender == selfName) selfIcon else null
                         )
                     }
                 }
@@ -921,6 +1075,10 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                     if (sender.isEmpty()) sender = person.name?.toString()?.trim().orEmpty()
                     senderIcon = person.icon
                 }
+            }
+            if (sender.isEmpty() && selfName.isNotEmpty()) {
+                sender = selfName
+                if (senderIcon == null) senderIcon = selfIcon
             }
             out.add(ParsedMessage(sender = sender, text = text, timeMs = time, senderIcon = senderIcon))
         }
@@ -1021,6 +1179,19 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         }
     }
 
+    private fun normalizeBitmapForRead(bmp: Bitmap): Pair<Bitmap, Boolean>? {
+        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bmp.config == Bitmap.Config.HARDWARE) {
+            val copy = try {
+                bmp.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (_: Throwable) {
+                null
+            } ?: return null
+            return copy to true
+        }
+        return bmp to false
+    }
+
     private fun drawableToBoundedBitmap(
         drawable: Drawable,
         maxW: Int,
@@ -1028,13 +1199,17 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         exactSquare: Boolean
     ): Pair<Bitmap, Boolean>? {
         if (drawable is BitmapDrawable) {
-            val src = drawable.bitmap
-            if (src == null || src.isRecycled || src.width <= 0 || src.height <= 0) return null
+            val raw = drawable.bitmap ?: return null
+            val (src, srcOwned) = normalizeBitmapForRead(raw) ?: return null
             if (!exactSquare && src.width <= maxW && src.height <= maxH) {
-                return src to false
+                return src to srcOwned
             }
-            val scaled = scaleBitmapToFit(src, maxW, maxH, exactSquare)
-            return scaled to true
+            return try {
+                val scaled = scaleBitmapToFit(src, maxW, maxH, exactSquare)
+                scaled to true
+            } finally {
+                if (srcOwned && !src.isRecycled) src.recycle()
+            }
         }
 
         val w: Int
@@ -1090,24 +1265,20 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         return out
     }
 
+    private fun extractMediaToken(ex: Bundle): MediaSession.Token? {
+        return getParcelableCompat(ex, Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+    }
+
     private fun updateTrackedMediaController(
         key: String,
         sbn: StatusBarNotification,
         rankingMap: RankingMap?,
-        ex: Bundle
+        ex: Bundle,
+        preExtractedToken: MediaSession.Token? = extractMediaToken(ex)
     ): TrackedMedia? {
-        val token: MediaSession.Token? = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ex.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                ex.getParcelable(Notification.EXTRA_MEDIA_SESSION) as? MediaSession.Token
-            }
-        } catch (_: Throwable) {
-            null
-        }
+        val token = preExtractedToken
 
-        if (token == null || destroyedMediaTokens.contains(token)) {
+        if (token == null || destroyedMediaTokens.get(token) != null) {
             mediaControllers.remove(key)?.let { unregisterMediaController(it) }
             return null
         }
@@ -1163,13 +1334,11 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 submitToExecutor {
                     val tracked = mediaControllers[key]
                     if (tracked == null || tracked.callback !== this) return@submitToExecutor
-                    if (destroyedMediaTokens.size >= MAX_DESTROYED_TOKENS) {
-                        destroyedMediaTokens.clear()
-                    }
-                    destroyedMediaTokens.add(tracked.token)
+                    destroyedMediaTokens.put(tracked.token, true)
                     mediaControllers.remove(key, tracked)
                     unregisterMediaController(tracked)
                     mediaArtHashMap.remove(key)
+        notifBitmapCache.remove(key)
                     mediaDedupeMap.remove(key)
                     if (key in postedKeys) {
                         handleNotificationPosted(
@@ -1258,7 +1427,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
         controller: MediaController,
         fallbackTitle: String,
         fallbackArtist: String,
-        isSyncSnapshot: Boolean
+        isSyncSnapshot: Boolean,
+        encodeArt: Boolean = true
     ): ExtractedMedia {
         val metadata = try {
             controller.metadata
@@ -1308,8 +1478,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             0L
         }
 
-        val artResult = extractAndEncodeMediaArt(pkgCtx, metadata)
+        val artResult = if (encodeArt) {
+            extractAndEncodeMediaArt(pkgCtx, metadata)
+        } else {
+            MediaArtResult(null, "")
+        }
         val prevArtHash = mediaArtHashMap[key]
+        val hasArt = artResult.hash.isNotEmpty()
+        val artCleared = !prevArtHash.isNullOrEmpty() && !hasArt
         val artB64ToSend = if (artResult.b64 != null &&
             (isSyncSnapshot || artResult.hash != prevArtHash)
         ) {
@@ -1330,6 +1506,8 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             actionsMask = actionsMask,
             artB64 = artB64ToSend,
             artHash = artResult.hash,
+            hasArt = hasArt,
+            artCleared = artCleared,
             lastPositionUpdateElapsedMs = lastUpdateElapsed
         )
     }
@@ -1347,9 +1525,10 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             } catch (_: Throwable) {
                 null
             }
-            if (rawBmp != null && !rawBmp.isRecycled && rawBmp.width > 0 && rawBmp.height > 0) {
-                sourceBmp = rawBmp
-                sourceOwned = false
+            val normRaw = rawBmp?.let { normalizeBitmapForRead(it) }
+            if (normRaw != null) {
+                sourceBmp = normRaw.first
+                sourceOwned = normRaw.second
             } else {
                 val uriStr = try {
                     metadata.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)?.takeIf { it.isNotBlank() }
@@ -1670,9 +1849,10 @@ class FoldLinkNotificationListener : NotificationListenerService() {
                 } catch (_: Throwable) {
                     null
                 }
-                if (rawBmp != null && !rawBmp.isRecycled && rawBmp.width > 0 && rawBmp.height > 0) {
-                    sourceBmp = rawBmp
-                    sourceOwned = false
+                val normRaw = rawBmp?.let { normalizeBitmapForRead(it) }
+                if (normRaw != null) {
+                    sourceBmp = normRaw.first
+                    sourceOwned = normRaw.second
                 }
             }
 
@@ -1791,6 +1971,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             "com.google.android.dialer",
             "com.android.dialer",
             "com.android.incallui",
+            "com.android.server.telecom",
             "com.android.phone"
         )
 
@@ -1874,9 +2055,14 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             }
         }
 
-        fun executeAction(key: String, actionIndex: Int, replyText: String?): Pair<Boolean, String?> {
+        fun executeAction(
+            key: String,
+            actionIndex: Int,
+            replyText: String?,
+            displayId: Int? = null
+        ): Pair<Boolean, String?> {
             val inst = activeInstance ?: return false to "Notification listener not connected"
-            return inst.executeAction(key, actionIndex, replyText)
+            return inst.executeAction(key, actionIndex, replyText, displayId)
         }
 
         fun dismissNotification(key: String) {

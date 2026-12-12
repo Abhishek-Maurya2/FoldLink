@@ -2,7 +2,9 @@ package com.foldlink.app.adb
 
 import android.content.Context
 import android.os.Build
-import org.bouncycastle.asn1.x500.X500Name
+import com.foldlink.app.util.DiagnosticLogBuffer
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -54,7 +56,8 @@ class AdbKeyManager(context: Context) {
                 cachedPrivateKey = priv
                 cachedCertificate = cert
                 return
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                DiagnosticLogBuffer.w("AdbKeyManager", "Regenerating ADB keypair after load error: ${e.message}")
                 keyFile.delete()
                 certFile.delete()
             }
@@ -70,7 +73,11 @@ class AdbKeyManager(context: Context) {
         val now = System.currentTimeMillis()
         val notBefore = Date(now - 86_400_000L)
         val notAfter = Date(now + 20L * 365L * 86_400_000L)
-        val subject = X500Name("CN=$deviceName, O=FoldLink, C=ES")
+        val subject = X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(BCStyle.CN, deviceName)
+            .addRDN(BCStyle.O, "FoldLink")
+            .addRDN(BCStyle.C, "ES")
+            .build()
         val serial = BigInteger(64, SecureRandom()).abs().max(BigInteger.ONE)
 
         val builder = JcaX509v3CertificateBuilder(

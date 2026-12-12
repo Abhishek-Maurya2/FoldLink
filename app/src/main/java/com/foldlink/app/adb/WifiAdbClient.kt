@@ -102,11 +102,22 @@ class WifiAdbClient private constructor(
         fun connect(
             keyManager: AdbKeyManager,
             host: String,
-            port: Int
+            port: Int,
+            onManagerCreated: ((AutoCloseable) -> Unit)? = null
         ): WifiAdbClient {
             keyManager.ensureLoaded()
             val cleanHost = host.trim()
             val manager = FoldLinkWifiManager(keyManager)
+            onManagerCreated?.invoke(AutoCloseable {
+                try {
+                    manager.disconnect()
+                } catch (_: Exception) {
+                }
+                try {
+                    manager.close()
+                } catch (_: Exception) {
+                }
+            })
             try {
                 val ok = manager.connect(cleanHost, port)
                 if (!ok) {

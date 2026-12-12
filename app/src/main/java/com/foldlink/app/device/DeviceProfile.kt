@@ -153,8 +153,12 @@ data class DeviceProfile(
 
             DisplayMode.FREEFORM_APP -> {
                 if (universalDpi != null && viewportWidthPx >= 240 && viewportHeightPx >= 240) {
-                    val w = align16((viewportWidthPx * universalScale).toInt().coerceIn(320, maxLong))
-                    val h = align16((viewportHeightPx * universalScale).toInt().coerceIn(320, maxLong))
+                    val (w, h) = scaleProportionally(
+                        rawW = viewportWidthPx * universalScale,
+                        rawH = viewportHeightPx * universalScale,
+                        minShort = 320,
+                        maxLong = maxLong
+                    )
                     VirtualDisplaySpec(
                         width = w,
                         height = h,
@@ -195,6 +199,28 @@ data class DeviceProfile(
 
         fun align16(v: Int): Int = ((v.coerceAtLeast(320) + 8) / 16) * 16
 
+        fun scaleProportionally(
+            rawW: Float,
+            rawH: Float,
+            minShort: Int = 320,
+            maxLong: Int = 2048
+        ): Pair<Int, Int> {
+            val safeW = rawW.coerceAtLeast(1f)
+            val safeH = rawH.coerceAtLeast(1f)
+            val shortDim = minOf(safeW, safeH)
+            val longDim = maxOf(safeW, safeH)
+            var scale = 1f
+            if (shortDim < minShort) {
+                scale = minShort.toFloat() / shortDim
+            }
+            if (longDim * scale > maxLong) {
+                scale = maxLong.toFloat() / longDim
+            }
+            val w = align16((safeW * scale).toInt().coerceIn(minShort, maxLong))
+            val h = align16((safeH * scale).toInt().coerceIn(minShort, maxLong))
+            return w to h
+        }
+
         fun scaleViewportToVirtualDisplay(
             viewportW: Int,
             viewportH: Int,
@@ -207,9 +233,12 @@ data class DeviceProfile(
                 currentLong < minLongDim -> minLongDim / currentLong
                 else -> 1f
             }
-            val w = align16((viewportW * scale).toInt().coerceIn(320, maxDim))
-            val h = align16((viewportH * scale).toInt().coerceIn(320, maxDim))
-            return w to h
+            return scaleProportionally(
+                rawW = viewportW * scale,
+                rawH = viewportH * scale,
+                minShort = 320,
+                maxLong = maxDim
+            )
         }
     }
 }
@@ -257,15 +286,18 @@ object DeviceInspector {
             append("echo \"MARKET2=\$(getprop ro.config.marketing_name)\";")
             append("echo \"DEVICE=\$(getprop ro.product.device)\";")
             append("echo \"SERIAL=\$(getprop ro.serialno)\";")
+            append("echo \"BOOTSERIAL=\$(getprop ro.boot.serialno)\";")
+            append("echo \"ANDROIDID=\$(settings get secure android_id 2>/dev/null | head -n 1)\";")
             append("echo \"REL=\$(getprop ro.build.version.release)\";")
             append("echo \"SDK=\$(getprop ro.build.version.sdk)\";")
             append("echo \"ONEUI=\$(getprop ro.build.version.oneui)\";")
             append("echo \"DEX=\$(pm list features 2>/dev/null | grep -i desktopmode | head -n 1)\";")
             append("echo \"HINGE=\$(pm list features 2>/dev/null | grep -i hinge_angle | head -n 1)\";")
-            append("echo \"WMSIZE=\$(wm size 2>/dev/null | tail -n 1)\";")
-            append("echo \"WMDENS=\$(wm density 2>/dev/null | tail -n 1)\";")
+            append("echo \"WMSIZE=\$( (wm size 2>/dev/null | grep -i 'Physical size' || wm size 2>/dev/null) | head -n 1 )\";")
+            append("echo \"WMDENS=\$( (wm density 2>/dev/null | grep -i 'Physical density' || wm density 2>/dev/null) | head -n 1 )\";")
             append("echo \"STATE=\$(cmd device_state print-state 2>/dev/null | head -n 1)\";")
-            append("echo \"IP=\$(ip -f inet addr show wlan0 2>/dev/null | awk '/inet / {print \$2}' | cut -d/ -f1 | head -n 1)\";")
+            append("echo \"IP=\$(ip -f inet route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(\$i==\"src\"){print \$(i+1); exit}}')\";")
+            append("echo \"IP2=\$(ip -f inet addr show scope global 2>/dev/null | awk '/inet / {print \$2}' | cut -d/ -f1 | head -n 1)\";")
         }
 
         val raw = try {
@@ -286,7 +318,12 @@ object DeviceInspector {
         val model = props["MODEL"].orEmpty().ifBlank { client.endpointLabel }
         val market = props["MARKET"].orEmpty().ifBlank { props["MARKET2"].orEmpty() }
         val deviceCode = props["DEVICE"].orEmpty()
-        val serial = props["SERIAL"].orEmpty().ifBlank { client.endpointLabel }
+        val serial = listOf(
+            props["SERIAL"],
+            props["BOOTSERIAL"],
+            props["ANDROIDID"]
+        ).firstOrNull { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) && !it.equals("null", ignoreCase = true) }
+            ?: "${mfg}_${model}_${deviceCode}".replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val release = props["REL"].orEmpty().ifBlank { "15+" }
         val sdk = props["SDK"]?.toIntOrNull() ?: 34
         val oneUiRaw = props["ONEUI"]?.toIntOrNull()
@@ -308,7 +345,8 @@ object DeviceInspector {
         val (physW, physH) = parseWmSize(props["WMSIZE"].orEmpty())
         val physDensity = parseWmDensity(props["WMDENS"].orEmpty())
         val posture = parseFoldPosture(props["STATE"].orEmpty(), isFoldable, physW, physH)
-        val ip = props["IP"]?.takeIf { it.isNotBlank() && it.contains(".") }
+        val ip = listOf(props["IP"], props["IP2"])
+            .firstOrNull { !it.isNullOrBlank() && it.contains(".") }
 
         // Seed folded / unfolded profiles from real observed wm size & wm density when available
         var foldedW = 1248
@@ -420,7 +458,7 @@ object DeviceInspector {
     fun isPackageFocusedOnPrimaryDisplay(client: AdbClient, packageName: String): Boolean {
         return try {
             val raw = client.shell(
-                "dumpsys window displays 2>/dev/null | grep -E 'Display: mDisplayId=|mCurrentFocus=|mFocusedApp=' | head -n 40"
+                "dumpsys window displays 2>/dev/null | grep -E 'Display: mDisplayId=|mCurrentFocus=|mFocusedApp='"
             )
             parsePrimaryDisplayFocus(raw, packageName)
         } catch (_: Exception) {

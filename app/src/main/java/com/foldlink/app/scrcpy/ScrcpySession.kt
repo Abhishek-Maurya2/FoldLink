@@ -44,6 +44,8 @@ class ScrcpySession(
     private val vdDestroyContent: Boolean = false,
     val enableAudio: Boolean = true,
     private val targetDisplayId: Int? = null,
+    private val excludeDisplayIdsProvider: () -> Set<Int> = { emptySet() },
+    private val shouldRestorePowerOnClose: () -> Boolean = { true },
     private val onDimensionsChanged: (width: Int, height: Int) -> Unit,
     private val onFpsUpdated: (fps: Int) -> Unit,
     private val onLatencyUpdated: (decodeMs: Int) -> Unit = {},
@@ -88,6 +90,12 @@ class ScrcpySession(
     private var audioChannel: AdbChannel? = null
     private var controlChannel: AdbChannel? = null
 
+    private val sessionMaxLong: Int = maxOf(
+        if (settings.lowLatencyWifiMode && adbClient.transportType != AdbTransportType.USB) 1920 else 2560,
+        virtualDisplaySpec?.width ?: 0,
+        virtualDisplaySpec?.height ?: 0
+    )
+
     private val videoDecoder = ScrcpyVideoDecoder(
         onDimensionsChanged = { w, h ->
             videoWidth = w
@@ -107,7 +115,9 @@ class ScrcpySession(
             if (!closed.get()) {
                 closeWithReason(msg)
             }
-        }
+        },
+        maxFps = settings.maxFps,
+        maxLong = sessionMaxLong
     )
 
     private val audioPlayer = ScrcpyAudioPlayer()
@@ -126,16 +136,13 @@ class ScrcpySession(
         audioPlayer.setMuted(muted)
     }
 
-    @Throws(IOException::class)
-    fun start() {
-        val scid = Random.nextInt(1, 0x7FFF_FFFE)
-        val scidHex = String.format("%08x", scid)
-        val socketName = "localabstract:scrcpy_$scidHex"
-        val audioActive = enableAudio && settings.audioEnabled && profile.sdkInt >= 30
-
+    private fun launchServerProcess(
+        scidHex: String,
+        audioActive: Boolean,
+        lastServerLog: StringBuilder
+    ): AdbChannel {
         val sessionJarPath = ScrcpyServerDeployer.prepareSessionServer(context, adbClient, scidHex)
         val useCleanup = sessionJarPath != ScrcpyServerDeployer.REMOTE_SERVER_PATH
-
         val cmd = buildServerCommand(sessionJarPath, scidHex, audioActive, useCleanup)
         DiagnosticLogBuffer.i(
             TAG,
@@ -144,8 +151,7 @@ class ScrcpySession(
 
         val shellCh = adbClient.openStream("shell:$cmd")
         serverShellChannel = shellCh
-
-        val lastServerLog = StringBuilder()
+        serverLogThread?.interrupt()
         serverLogThread = Thread({
             try {
                 shellCh.inputStream.bufferedReader().useLines { lines ->
@@ -174,6 +180,17 @@ class ScrcpySession(
             isDaemon = true
             start()
         }
+        return shellCh
+    }
+
+    @Throws(IOException::class)
+    fun start() {
+        val scid = Random.nextInt(1, 0x7FFF_FFFE)
+        val scidHex = String.format("%08x", scid)
+        val audioActive = enableAudio && settings.audioEnabled && profile.sdkInt >= 30
+
+        val lastServerLog = StringBuilder()
+        val initialShellCh = launchServerProcess(scidHex, audioActive, lastServerLog)
 
         val expectedChannels = if (audioActive) 3 else 2
         val directIp = resolveDirectLanIp()
@@ -208,6 +225,22 @@ class ScrcpySession(
         } else {
             usingDirectLan = false
             onTransportChanged(false)
+            val adbScidHex = if (directIp != null && settings.directLanTurbo) {
+                // DirectBridge may have consumed channel 0 + dummy byte on scrcpy-server before failing;
+                // restart scrcpy-server with a fresh scid for clean ADB fallback.
+                try {
+                    initialShellCh.close()
+                } catch (_: Exception) {
+                }
+                synchronized(lastServerLog) { lastServerLog.clear() }
+                val freshScid = Random.nextInt(1, 0x7FFF_FFFE)
+                val freshHex = String.format("%08x", freshScid)
+                launchServerProcess(freshHex, audioActive, lastServerLog)
+                freshHex
+            } else {
+                scidHex
+            }
+            val socketName = "localabstract:scrcpy_$adbScidHex"
             vidCh = connectWithRetry(socketName, expectDummyByte = true) {
                 synchronized(lastServerLog) { lastServerLog.toString().trim() }
             }
@@ -274,6 +307,7 @@ class ScrcpySession(
             return vdId
         }
 
+        val excludeIds = excludeDisplayIdsProvider()
         for (attempt in 1..3) {
             if (closed.get()) return -1
             try {
@@ -281,7 +315,8 @@ class ScrcpySession(
                 val parsed = DexDisplayHelper.parseScrcpyVirtualDisplayId(
                     output = getDisplaysOut,
                     expectedW = videoWidth,
-                    expectedH = videoHeight
+                    expectedH = videoHeight,
+                    excludeIds = excludeIds
                 )
                 if (parsed != null && parsed > 0) {
                     virtualDisplayId = parsed
@@ -298,7 +333,8 @@ class ScrcpySession(
                 val parsedDump = DexDisplayHelper.parseScrcpyVirtualDisplayId(
                     output = dumpOut,
                     expectedW = videoWidth,
-                    expectedH = videoHeight
+                    expectedH = videoHeight,
+                    excludeIds = excludeIds
                 )
                 if (parsedDump != null && parsedDump > 0) {
                     virtualDisplayId = parsedDump
@@ -320,10 +356,10 @@ class ScrcpySession(
 
     private fun resolveDirectLanIp(): String? {
         if (adbClient.transportType == AdbTransportType.USB) return null
-        val fromProfile = profile.ipAddress?.trim()
-        if (!fromProfile.isNullOrBlank() && fromProfile.contains('.')) return fromProfile
         val fromEndpoint = adbClient.endpointLabel.substringBefore(':').trim()
-        return fromEndpoint.takeIf { it.contains('.') }
+        if (IPV4_REGEX.matches(fromEndpoint)) return fromEndpoint
+        val fromProfile = profile.ipAddress?.trim()
+        return fromProfile?.takeIf { IPV4_REGEX.matches(it) }
     }
 
     private fun effectiveBitrateMbps(): Int {
@@ -346,7 +382,7 @@ class ScrcpySession(
             "app_process", "/",
             "com.genymobile.scrcpy.Server", ScrcpyServerDeployer.SERVER_VERSION,
             "scid=$scidHex",
-            "log_level=warn",
+            "log_level=info",
             "tunnel_forward=true",
             "send_dummy_byte=true",
             "send_device_meta=true",
@@ -645,15 +681,17 @@ class ScrcpySession(
 
     private fun closeWithReason(reason: String?) {
         if (!closed.compareAndSet(false, true)) return
-        if (!deviceScreenPowerOn && controlChannel != null) {
-            try {
-                controlChannel?.outputStream?.write(ScrcpyProtocol.encodeSetDisplayPower(true))
-                controlChannel?.outputStream?.flush()
-            } catch (_: Exception) {
-            }
+        if (!deviceScreenPowerOn && controlChannel != null && shouldRestorePowerOnClose()) {
             deviceScreenPowerOn = true
+            controlQueue.offer(ScrcpyProtocol.encodeSetDisplayPower(true))
+            controlQueue.offer(POISON_PILL)
+            try {
+                controlWriteThread?.join(150L)
+            } catch (_: InterruptedException) {
+            }
+        } else {
+            controlQueue.offer(POISON_PILL)
         }
-        controlQueue.offer(POISON_PILL)
         videoDecoder.stop()
         audioPlayer.stop()
         try {
@@ -676,5 +714,6 @@ class ScrcpySession(
     companion object {
         private const val TAG = "ScrcpySession"
         private val POISON_PILL = ByteArray(0)
+        private val IPV4_REGEX = Regex("^\\d{1,3}(?:\\.\\d{1,3}){3}$")
     }
 }

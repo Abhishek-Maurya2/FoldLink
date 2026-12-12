@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import com.foldlink.app.adb.AdbClient
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import org.json.JSONArray
@@ -29,6 +30,11 @@ class DeviceAppRepository(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("foldlink_app_drawer", Context.MODE_PRIVATE)
     private val iconsRootDir = File(context.cacheDir, "app_icons").apply { mkdirs() }
+    private val iconCache = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
 
     @Volatile
     var lastCatalogDiagnostic: String = "Sin cargar"
@@ -96,6 +102,7 @@ class DeviceAppRepository(private val context: Context) {
                     val bytes = decodeBase64(entry.iconBase64)
                     if (bytes.isNotEmpty()) {
                         iconFile.writeBytes(bytes)
+                        iconCache.remove(iconFile.absolutePath)
                     }
                 } catch (_: Exception) {
                 }
@@ -119,9 +126,16 @@ class DeviceAppRepository(private val context: Context) {
 
     fun loadIconBitmap(iconPath: String?): Bitmap? {
         if (iconPath.isNullOrBlank()) return null
+        iconCache.get(iconPath)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val file = File(iconPath)
-            if (file.exists() && file.length() > 0) BitmapFactory.decodeFile(file.absolutePath) else null
+            if (file.exists() && file.length() > 0) {
+                BitmapFactory.decodeFile(file.absolutePath)?.also { bmp ->
+                    iconCache.put(iconPath, bmp)
+                }
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
         }
@@ -184,6 +198,7 @@ class DeviceAppRepository(private val context: Context) {
                 if (pngBytes != null && pngBytes.isNotEmpty()) {
                     try {
                         target.writeBytes(pngBytes)
+                        iconCache.remove(target.absolutePath)
                     } catch (_: Exception) {
                     }
                 }
@@ -303,6 +318,20 @@ class DeviceAppRepository(private val context: Context) {
             )
         }
         prefs.edit().putString("catalog_v4_$deviceSerial", arr.toString()).apply()
+        pruneStaleIcons(deviceSerial, apps.map { it.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_") }.toSet())
+    }
+
+    private fun pruneStaleIcons(deviceSerial: String, activeSafePackages: Set<String>) {
+        if (activeSafePackages.isEmpty()) return
+        val dir = deviceIconDir(deviceSerial)
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && file.extension.equals("png", ignoreCase = true)) {
+                if (file.nameWithoutExtension !in activeSafePackages) {
+                    iconCache.remove(file.absolutePath)
+                    file.delete()
+                }
+            }
+        }
     }
 
     private fun appComparator(): Comparator<RemoteAppInfo> {

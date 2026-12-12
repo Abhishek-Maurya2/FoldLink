@@ -2,7 +2,6 @@ package com.foldlink.companion
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,8 +9,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -21,11 +22,17 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.telecom.TelecomManager
@@ -51,6 +58,7 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -63,12 +71,42 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CompanionBridgeService : Service() {
 
+    private enum class MdnsState {
+        IDLE,
+        REGISTERING,
+        REGISTERED,
+        UNREGISTERING
+    }
+
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var handoffThread: Thread? = null
     private var nsdManager: NsdManager? = null
     private var regListener: NsdManager.RegistrationListener? = null
+    private val mdnsLock = Any()
+    @Volatile
+    private var mdnsState = MdnsState.IDLE
+    @Volatile
+    private var mdnsDesired = false
+    private var mdnsFailCount = 0
+    private var mdnsRetryScheduled = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mdnsRetryRunnable = Runnable {
+        synchronized(mdnsLock) {
+            mdnsRetryScheduled = false
+        }
+        evaluateMdnsState()
+    }
+    private val wakeLockRenewRunnable = Runnable {
+        renewWakeLockIfNeeded()
+    }
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var wifiApReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var softApActive = false
+
     private val clients = CopyOnWriteArrayList<ClientPeer>()
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
@@ -148,6 +186,10 @@ class CompanionBridgeService : Service() {
         override fun onNotifAccessStateChanged(listenerGranted: Boolean) {
             broadcastNotifAccessState(listenerGranted)
         }
+
+        override fun hasActiveClients(): Boolean {
+            return clients.any { !it.isClosed() }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -160,7 +202,7 @@ class CompanionBridgeService : Service() {
         startServer()
         startHandoffMonitor()
         registerCallStateMonitor()
-        registerMdns()
+        startMdnsNetworkMonitor()
         FoldLinkNotificationListener.setBridgeHost(notifBridgeHost)
         wifiAdbAutoEnabler = WifiAdbAutoEnabler(applicationContext).also { it.start() }
     }
@@ -169,27 +211,12 @@ class CompanionBridgeService : Service() {
         // Re-check server & call listener registration in case permissions were just granted
         startServer()
         registerCallStateMonitor()
+        evaluateMdnsState()
         wifiAdbAutoEnabler?.ensureWirelessAdbEnabled()
         if (clients.isNotEmpty()) {
             broadcastNotifAccessState()
         }
         return START_STICKY
-    }
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        super.onTaskRemoved(rootIntent)
-        try {
-            val restartIntent = Intent(applicationContext, CompanionBridgeService::class.java)
-            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(applicationContext, 101, restartIntent, flags)
-            } else {
-                PendingIntent.getService(applicationContext, 101, restartIntent, flags)
-            }
-            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000L, pending)
-        } catch (_: Exception) {
-        }
     }
 
     override fun onDestroy() {
@@ -204,9 +231,12 @@ class CompanionBridgeService : Service() {
         _connectedClientsCount.value = 0
         releaseLowLatencyWifiLock()
         releaseWakeLock()
+        mainHandler.removeCallbacks(mdnsRetryRunnable)
+        mainHandler.removeCallbacks(wakeLockRenewRunnable)
         unregisterCallStateMonitor()
         callbackExecutor.shutdownNow()
         appsExecutor.shutdownNow()
+        stopMdnsNetworkMonitor()
         unregisterMdns()
         wifiAdbAutoEnabler?.stop()
         wifiAdbAutoEnabler = null
@@ -275,19 +305,34 @@ class CompanionBridgeService : Service() {
     @Synchronized
     private fun acquireWakeLock() {
         try {
-            if (cpuWakeLock?.isHeld == true) return
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FoldLinkCompanion:BridgeWakeLock")
-            lock.setReferenceCounted(false)
-            lock.acquire()
-            cpuWakeLock = lock
+            val lock = cpuWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "FoldLinkCompanion:BridgeWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+            }.also { cpuWakeLock = it }
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            mainHandler.removeCallbacks(wakeLockRenewRunnable)
+            mainHandler.postDelayed(wakeLockRenewRunnable, WAKE_LOCK_RENEW_MS)
         } catch (e: Exception) {
             Log.w(TAG, "acquireWakeLock skipped: ${e.message}")
         }
     }
 
     @Synchronized
+    private fun renewWakeLockIfNeeded() {
+        mainHandler.removeCallbacks(wakeLockRenewRunnable)
+        if (running.get() && clients.any { !it.isClosed() }) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    @Synchronized
     private fun releaseWakeLock() {
+        mainHandler.removeCallbacks(wakeLockRenewRunnable)
         try {
             if (cpuWakeLock?.isHeld == true) {
                 cpuWakeLock?.release()
@@ -490,6 +535,15 @@ class CompanionBridgeService : Service() {
                 Log.i(TAG, "Companion LAN bridge listening on port $PORT")
                 while (running.get()) {
                     val sock = ss.accept()
+                    clients.removeIf { it.isClosed() }
+                    if (clients.size >= MAX_CLIENTS) {
+                        Log.w(TAG, "Max companion clients ($MAX_CLIENTS) reached; rejecting ${sock.inetAddress?.hostAddress}")
+                        try {
+                            sock.close()
+                        } catch (_: Exception) {
+                        }
+                        continue
+                    }
                     val peer = ClientPeer(sock)
                     clients.add(peer)
                     _connectedClientsCount.value = clients.size
@@ -553,10 +607,136 @@ class CompanionBridgeService : Service() {
         }
     }
 
-    private fun registerMdns() {
+    private fun startMdnsNetworkMonitor() {
         try {
-            val mgr = getSystemService(Context.NSD_SERVICE) as NsdManager
-            nsdManager = mgr
+            nsdManager = getSystemService(Context.NSD_SERVICE) as? NsdManager
+            connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            softApActive = querySoftApActive()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onNetworkTopologyChanged(restartIfRegistered = true)
+                }
+
+                override fun onLost(network: Network) {
+                    onNetworkTopologyChanged(restartIfRegistered = false)
+                }
+            }
+            networkCallback = cb
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            connectivityManager?.registerNetworkCallback(req, cb)
+
+            val filter = IntentFilter().apply {
+                addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+                addAction(ACTION_WIFI_AP_STATE_CHANGED)
+            }
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        ACTION_WIFI_AP_STATE_CHANGED -> {
+                            val apState = intent.getIntExtra("wifi_state", -1)
+                            softApActive = (apState == WIFI_AP_STATE_ENABLED)
+                            onNetworkTopologyChanged(restartIfRegistered = softApActive)
+                        }
+                        WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                            onNetworkTopologyChanged(restartIfRegistered = false)
+                        }
+                    }
+                }
+            }
+            wifiApReceiver = receiver
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "startMdnsNetworkMonitor failed: ${e.message}")
+        }
+        evaluateMdnsState()
+    }
+
+    private fun stopMdnsNetworkMonitor() {
+        networkCallback?.let { cb ->
+            try {
+                connectivityManager?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
+        wifiApReceiver?.let { r ->
+            try {
+                unregisterReceiver(r)
+            } catch (_: Exception) {
+            }
+        }
+        wifiApReceiver = null
+    }
+
+    private fun querySoftApActive(): Boolean {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return false
+            val m = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+            m.isAccessible = true
+            (m.invoke(wm) as? Boolean) == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isLocalNetworkAvailable(): Boolean {
+        if (softApActive || querySoftApActive()) return true
+        val cm = connectivityManager ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@any false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun onNetworkTopologyChanged(restartIfRegistered: Boolean) {
+        synchronized(mdnsLock) {
+            if (restartIfRegistered && mdnsState == MdnsState.REGISTERED && isLocalNetworkAvailable()) {
+                // Re-register cleanly by waiting for onServiceUnregistered before registering again
+                mdnsDesired = true
+                unregisterMdnsLocked()
+                return
+            }
+        }
+        evaluateMdnsState()
+    }
+
+    private fun evaluateMdnsState() {
+        synchronized(mdnsLock) {
+            val desired = running.get() && isLocalNetworkAvailable()
+            mdnsDesired = desired
+            if (!desired) {
+                mainHandler.removeCallbacks(mdnsRetryRunnable)
+                mdnsRetryScheduled = false
+                if (mdnsState == MdnsState.REGISTERED || mdnsState == MdnsState.REGISTERING) {
+                    unregisterMdnsLocked()
+                }
+                return
+            }
+            if (mdnsState == MdnsState.IDLE && !mdnsRetryScheduled) {
+                registerMdnsLocked()
+            }
+        }
+    }
+
+    private fun registerMdnsLocked() {
+        val mgr = nsdManager ?: (getSystemService(Context.NSD_SERVICE) as? NsdManager)?.also { nsdManager = it }
+            ?: return
+        if (mdnsState != MdnsState.IDLE) return
+        try {
             val info = NsdServiceInfo().apply {
                 serviceName = "FoldLink-${Build.MODEL.replace(" ", "_")}"
                 serviceType = SERVICE_TYPE
@@ -564,33 +744,98 @@ class CompanionBridgeService : Service() {
                 setAttribute("did", companionDeviceId)
                 setAttribute("model", Build.MODEL)
             }
-            val listener = object : NsdManager.RegistrationListener {
+            lateinit var listener: NsdManager.RegistrationListener
+            listener = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                    Log.i(TAG, "mDNS registered: ${serviceInfo.serviceName}")
+                    synchronized(mdnsLock) {
+                        if (regListener !== this) return
+                        mdnsState = MdnsState.REGISTERED
+                        mdnsFailCount = 0
+                        Log.i(TAG, "mDNS registered: ${serviceInfo.serviceName}")
+                        if (!mdnsDesired || !running.get()) {
+                            unregisterMdnsLocked()
+                        }
+                    }
                 }
 
                 override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                    Log.w(TAG, "mDNS registration failed: $errorCode")
+                    synchronized(mdnsLock) {
+                        if (regListener !== this) return
+                        regListener = null
+                        mdnsState = MdnsState.IDLE
+                        Log.w(TAG, "mDNS registration failed: $errorCode")
+                        scheduleMdnsRetryLocked(errorCode)
+                    }
                 }
 
-                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {}
-                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                    var shouldReeval = false
+                    synchronized(mdnsLock) {
+                        if (regListener !== this) return
+                        regListener = null
+                        mdnsState = MdnsState.IDLE
+                        shouldReeval = mdnsDesired && running.get()
+                    }
+                    if (shouldReeval) {
+                        evaluateMdnsState()
+                    }
+                }
+
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    var shouldReeval = false
+                    synchronized(mdnsLock) {
+                        if (regListener !== this) return
+                        regListener = null
+                        mdnsState = MdnsState.IDLE
+                        shouldReeval = mdnsDesired && running.get()
+                    }
+                    if (shouldReeval) {
+                        evaluateMdnsState()
+                    }
+                }
             }
             regListener = listener
+            mdnsState = MdnsState.REGISTERING
             mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
+            regListener = null
+            mdnsState = MdnsState.IDLE
             Log.w(TAG, "mDNS register skipped: ${e.message}")
+            scheduleMdnsRetryLocked(NsdManager.FAILURE_INTERNAL_ERROR)
+        }
+    }
+
+    private fun scheduleMdnsRetryLocked(errorCode: Int) {
+        if (!mdnsDesired || !running.get() || mdnsRetryScheduled) return
+        mdnsFailCount = (mdnsFailCount + 1).coerceAtMost(8)
+        val baseMs = if (errorCode == NsdManager.FAILURE_MAX_LIMIT) 5_000L else 1_500L
+        val maxMs = if (errorCode == NsdManager.FAILURE_MAX_LIMIT) 60_000L else 30_000L
+        val delayMs = minOf(maxMs, baseMs * (1L shl minOf(mdnsFailCount - 1, 4)))
+        mdnsRetryScheduled = true
+        mainHandler.postDelayed(mdnsRetryRunnable, delayMs)
+    }
+
+    private fun unregisterMdnsLocked() {
+        val listener = regListener ?: run {
+            mdnsState = MdnsState.IDLE
+            return
+        }
+        mdnsState = MdnsState.UNREGISTERING
+        try {
+            nsdManager?.unregisterService(listener)
+        } catch (_: Exception) {
+            regListener = null
+            mdnsState = MdnsState.IDLE
         }
     }
 
     private fun unregisterMdns() {
-        regListener?.let { l ->
-            try {
-                nsdManager?.unregisterService(l)
-            } catch (_: Exception) {
-            }
+        synchronized(mdnsLock) {
+            mdnsDesired = false
+            mainHandler.removeCallbacks(mdnsRetryRunnable)
+            mdnsRetryScheduled = false
+            unregisterMdnsLocked()
         }
-        regListener = null
     }
 
     private fun broadcastJson(obj: JSONObject) {
@@ -631,10 +876,11 @@ class CompanionBridgeService : Service() {
 
     private inner class ClientPeer(private val socket: Socket) {
         private val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
-        private val writeLock = Any()
+        private val outboundQueue = LinkedBlockingQueue<String>(OUTBOUND_QUEUE_CAPACITY)
         private val knownAppIcons = java.util.Collections.synchronizedSet(HashSet<String>())
         @Volatile
         private var closed = false
+        private var writerThread: Thread? = null
 
         fun isClosed(): Boolean = closed || socket.isClosed
 
@@ -660,6 +906,26 @@ class CompanionBridgeService : Service() {
         }
 
         fun start() {
+            writerThread = Thread({
+                try {
+                    while (!isClosed() && running.get()) {
+                        val line = outboundQueue.take()
+                        if (isClosed()) break
+                        writer.write(line)
+                        writer.newLine()
+                        if (outboundQueue.isEmpty()) {
+                            writer.flush()
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                } catch (_: Exception) {
+                } finally {
+                    close()
+                }
+            }, "FoldLinkCompanion-PeerWrite").apply {
+                isDaemon = true
+                start()
+            }
             Thread({
                 try {
                     val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
@@ -684,14 +950,10 @@ class CompanionBridgeService : Service() {
         }
 
         fun sendLine(jsonLine: String) {
-            synchronized(writeLock) {
-                try {
-                    writer.write(jsonLine)
-                    writer.newLine()
-                    writer.flush()
-                } catch (_: Exception) {
-                    close()
-                }
+            if (isClosed()) return
+            if (!outboundQueue.offer(jsonLine)) {
+                Log.w(TAG, "Dropping slow/stalled companion peer (outbound queue full)")
+                close()
             }
         }
 
@@ -811,10 +1073,15 @@ class CompanionBridgeService : Service() {
                     } else {
                         null
                     }
+                    val displayId = if (req.has("displayId") && !req.isNull("displayId")) {
+                        req.optInt("displayId")
+                    } else {
+                        null
+                    }
                     val (ok, err) = if (key.isBlank() || actionIndex < 0) {
                         false to "Invalid action parameters"
                     } else {
-                        FoldLinkNotificationListener.executeAction(key, actionIndex, replyText)
+                        FoldLinkNotificationListener.executeAction(key, actionIndex, replyText, displayId)
                     }
                     sendLine(JSONObject().apply {
                         put("type", "NOTIF_ACTION_RESULT")
@@ -881,7 +1148,10 @@ class CompanionBridgeService : Service() {
         }
 
         fun close() {
+            if (closed) return
             closed = true
+            outboundQueue.clear()
+            writerThread?.interrupt()
             try {
                 socket.close()
             } catch (_: Exception) {
@@ -973,6 +1243,12 @@ class CompanionBridgeService : Service() {
         const val PORT = 27185
         const val SERVICE_TYPE = "_foldlink-companion._tcp."
         private const val ICON_SIZE = 96
+        private const val MAX_CLIENTS = 8
+        private const val OUTBOUND_QUEUE_CAPACITY = 256
+        private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
+        private const val WAKE_LOCK_RENEW_MS = 10 * 60 * 1000L
+        private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+        private const val WIFI_AP_STATE_ENABLED = 13
 
         data class CastAodState(
             val active: Boolean = false,

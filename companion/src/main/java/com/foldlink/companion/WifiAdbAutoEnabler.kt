@@ -18,6 +18,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
@@ -44,6 +48,19 @@ class WifiAdbAutoEnabler(private val context: Context) {
 
     private var observerWindowStartMs = 0L
     private var observerRetryCount = 0
+
+    private val resetObserverRunnable = Runnable {
+        observerWindowStartMs = 0L
+        observerRetryCount = 0
+    }
+
+    private val enableRetryRunnables = RETRY_DELAYS_MS.map {
+        Runnable {
+            if (started && isWifiOrHotspotActive()) {
+                ensureWirelessAdbEnabled()
+            }
+        }
+    }
 
     fun start() {
         if (started) {
@@ -218,10 +235,8 @@ class WifiAdbAutoEnabler(private val context: Context) {
     }
 
     private fun resetObserverRetryWindow() {
-        handler.post {
-            observerWindowStartMs = 0L
-            observerRetryCount = 0
-        }
+        handler.removeCallbacks(resetObserverRunnable)
+        handler.post(resetObserverRunnable)
     }
 
     private fun isWifiOrHotspotActive(): Boolean = isWifiActive() || hotspotActive || isHotspotCurrentlyActive()
@@ -271,11 +286,10 @@ class WifiAdbAutoEnabler(private val context: Context) {
 
     private fun scheduleEnableWithRetry() {
         if (!hasWriteSecureSettings()) return
-        handler.removeCallbacksAndMessages(null)
+        enableRetryRunnables.forEach { handler.removeCallbacks(it) }
         // Android 14+ may ignore adb_wifi_enabled=1 if set during early Wi-Fi handshake.
-        val delays = longArrayOf(0L, 250L, 1000L, 2500L)
-        delays.forEach { delay ->
-            handler.postDelayed({ ensureWirelessAdbEnabled() }, delay)
+        RETRY_DELAYS_MS.forEachIndexed { index, delay ->
+            handler.postDelayed(enableRetryRunnables[index], delay)
         }
     }
 
@@ -286,12 +300,28 @@ class WifiAdbAutoEnabler(private val context: Context) {
             if (current != 1) {
                 Settings.Global.putInt(context.contentResolver, SETTING_ADB_WIFI_ENABLED, 1)
             }
-        } catch (_: Exception) {
+            _oemBlocked.value = false
+            _lastError.value = null
+        } catch (se: SecurityException) {
+            Log.w(TAG, "OEM/SecurityException enabling wireless ADB: ${se.message}")
+            _oemBlocked.value = true
+            _lastError.value = se.message ?: "Blocked by OEM security policy"
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to enable wireless ADB: ${e.message}")
+            _lastError.value = e.message
         }
     }
 
     companion object {
+        private const val TAG = "WifiAdbAutoEnabler"
         private const val SETTING_ADB_WIFI_ENABLED = "adb_wifi_enabled"
+        private val RETRY_DELAYS_MS = longArrayOf(0L, 250L, 1000L, 2500L)
+
+        private val _oemBlocked = MutableStateFlow(false)
+        val oemBlocked: StateFlow<Boolean> = _oemBlocked.asStateFlow()
+
+        private val _lastError = MutableStateFlow<String?>(null)
+        val lastError: StateFlow<String?> = _lastError.asStateFlow()
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val EXTRA_WIFI_AP_STATE = "wifi_state"
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"

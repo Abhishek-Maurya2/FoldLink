@@ -1,6 +1,5 @@
 package com.foldlink.app
 
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,15 +11,17 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import android.util.Log
 import com.foldlink.app.viewmodel.ConnectionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -31,6 +32,7 @@ class HostKeepAliveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockRenewJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,7 +51,7 @@ class HostKeepAliveService : Service() {
                     .distinctUntilChanged()
                     .collect { needWakeLock ->
                         if (needWakeLock) {
-                            acquireWakeLock()
+                            startWakeLockWithRenewal()
                         } else {
                             releaseWakeLock()
                         }
@@ -69,22 +71,6 @@ class HostKeepAliveService : Service() {
         } catch (_: Exception) {
         }
         return START_STICKY
-    }
-
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        super.onTaskRemoved(rootIntent)
-        try {
-            val restartIntent = Intent(applicationContext, HostKeepAliveService::class.java)
-            val flags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            val pending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(applicationContext, 201, restartIntent, flags)
-            } else {
-                PendingIntent.getService(applicationContext, 201, restartIntent, flags)
-            }
-            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000L, pending)
-        } catch (_: Exception) {
-        }
     }
 
     override fun onDestroy() {
@@ -127,14 +113,25 @@ class HostKeepAliveService : Service() {
         }
     }
 
+    private fun startWakeLockWithRenewal() {
+        acquireWakeLock()
+        if (wakeLockRenewJob?.isActive == true) return
+        wakeLockRenewJob = serviceScope.launch {
+            while (isActive) {
+                delay(WAKE_LOCK_RENEW_MS)
+                acquireWakeLock()
+            }
+        }
+    }
+
     @Synchronized
     private fun acquireWakeLock() {
         try {
-            if (wakeLock?.isHeld == true) return
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FoldLinkHost:KeepAliveWakeLock")
-            lock.setReferenceCounted(false)
-            lock.acquire()
+            val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FoldLinkHost:KeepAliveWakeLock").apply {
+                setReferenceCounted(false)
+            }
+            lock.acquire(WAKE_LOCK_TIMEOUT_MS)
             wakeLock = lock
         } catch (e: Exception) {
             Log.w(TAG, "acquireWakeLock skipped: ${e.message}")
@@ -143,6 +140,8 @@ class HostKeepAliveService : Service() {
 
     @Synchronized
     private fun releaseWakeLock() {
+        wakeLockRenewJob?.cancel()
+        wakeLockRenewJob = null
         try {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
@@ -157,5 +156,7 @@ class HostKeepAliveService : Service() {
         private const val CHANNEL_ID = "foldlink_host_keepalive"
         private const val HOST_SERVICE_GROUP = "fl_host_service"
         private const val NOTIF_ID = 201
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60_000L
+        private const val WAKE_LOCK_RENEW_MS = 8 * 60_000L
     }
 }

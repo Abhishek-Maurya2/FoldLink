@@ -1,5 +1,6 @@
 package com.foldlink.app
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.graphics.Bitmap
 import android.os.Build
@@ -55,7 +56,6 @@ import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.PhoneCallState
@@ -145,6 +146,7 @@ class CastWindowActivity : ComponentActivity() {
     private var lastSyncedViewportW = 0
     private var lastSyncedViewportH = 0
     private var activeSessionDpi = 0
+    private var startSessionJob: Job? = null
     private var resizeJob: Job? = null
     private var secureCheckJob: Job? = null
     private var notifOpenJob: Job? = null
@@ -223,7 +225,7 @@ class CastWindowActivity : ComponentActivity() {
         applyGooglebookTaskDescription(windowTitle, controller.loadAppIconBitmap(iconPathArg))
 
         setContent {
-            val coreState by controller.state.collectAsState()
+            val coreState by controller.state.collectAsStateWithLifecycle()
             val resolvedLang = AppLanguage.resolve(coreState.settings.languageCode)
             val appStrings = stringsFor(resolvedLang)
             val layoutDirection = if (resolvedLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -307,7 +309,6 @@ class CastWindowActivity : ComponentActivity() {
         val active = session
         if (active != null && surf != null && surf.isValid) {
             active.attachSurface(surf)
-            active.resetVideo()
         }
     }
 
@@ -462,7 +463,8 @@ class CastWindowActivity : ComponentActivity() {
             return
         }
 
-        lifecycleScope.launch {
+        startSessionJob?.cancel()
+        startSessionJob = lifecycleScope.launch {
             isLoading = true
             hasRenderedFirstFrame = false
             showProtectedContentHint = false
@@ -482,14 +484,16 @@ class CastWindowActivity : ComponentActivity() {
                 }
             }
 
+            val startViewportW = viewportW
+            val startViewportH = viewportH
             val settings = controller.state.value.settings
             val hostDpi = hostDensityDpi()
             val (screenW, screenH) = hostScreenBoundsPx()
             val vdSpec: VirtualDisplaySpec? = profile.resolveVirtualDisplaySpec(
                 mode = mode,
                 settings = settings,
-                viewportWidthPx = viewportW,
-                viewportHeightPx = viewportH,
+                viewportWidthPx = startViewportW,
+                viewportHeightPx = startViewportH,
                 hostDensityDpi = hostDpi,
                 hostScreenWidthPx = screenW,
                 hostScreenHeightPx = screenH
@@ -497,7 +501,7 @@ class CastWindowActivity : ComponentActivity() {
             activeSessionDpi = vdSpec?.dpi ?: 0
             DiagnosticLogBuffer.i(
                 TAG,
-                "Display calibration: mode=${mode.id} viewport=${viewportW}x$viewportH monitor=${screenW}x$screenH hostDpi=$hostDpi -> vd=${vdSpec?.width}x${vdSpec?.height}@${vdSpec?.dpi}dpi"
+                "Display calibration: mode=${mode.id} viewport=${startViewportW}x$startViewportH monitor=${screenW}x$screenH hostDpi=$hostDpi -> vd=${vdSpec?.width}x${vdSpec?.height}@${vdSpec?.dpi}dpi"
             )
 
             val isSingleAppWindow = !packageNameArg.isNullOrBlank()
@@ -512,6 +516,7 @@ class CastWindowActivity : ComponentActivity() {
                 vdDestroyContent = isSingleAppWindow,
                 enableAudio = false,
                 targetDisplayId = if (mode == DisplayMode.NATIVE_MIRROR) selectedMirrorDisplayId else null,
+                shouldRestorePowerOnClose = { controller.state.value.activeCastWindowCount <= 1 },
                 onDimensionsChanged = { w, h ->
                     runOnUiThread {
                         videoWidth = w
@@ -568,10 +573,17 @@ class CastWindowActivity : ComponentActivity() {
                     videoHeight = newSession.videoHeight
                 }
                 isPhoneScreenOff = !newSession.deviceScreenPowerOn
-                lastSyncedViewportW = viewportW
-                lastSyncedViewportH = viewportH
+                lastSyncedViewportW = startViewportW
+                lastSyncedViewportH = startViewportH
                 isLoading = false
                 schedulePendingNotificationOpenCheck(newSession)
+                if (mode == DisplayMode.FREEFORM_APP && viewportW >= 240 && viewportH >= 240) {
+                    val dw = kotlin.math.abs(viewportW - startViewportW)
+                    val dh = kotlin.math.abs(viewportH - startViewportH)
+                    if (dw >= 32 || dh >= 32) {
+                        scheduleResizeToViewport(viewportW, viewportH, immediate = true)
+                    }
+                }
 
                 secureCheckJob = lifecycleScope.launch {
                     delay(4500)
@@ -648,6 +660,7 @@ class CastWindowActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (session != null && errorText == null && inputMapper.handleKeyEvent(event)) {
             return true
@@ -658,6 +671,7 @@ class CastWindowActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         inputMapper.reset()
+        startSessionJob?.cancel()
         resizeJob?.cancel()
         secureCheckJob?.cancel()
         notifOpenJob?.cancel()

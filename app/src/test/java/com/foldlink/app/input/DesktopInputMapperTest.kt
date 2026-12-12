@@ -294,4 +294,25 @@ class DesktopInputMapperTest {
             assertEquals(ScrcpyProtocol.POINTER_ID_MOUSE, sink.touches[0].pointerId)
         }
     }
+
+    @Test
+    fun composeWithDeadAccentReturnsOriginalCharWhenZeroOrStubbed() {
+        assertEquals('a'.code, DesktopInputMapper.composeWithDeadAccent(0, 'a'.code))
+        // Without Android KeyCharacterMap runtime, non-zero dead accent safely falls back to charCode
+        assertEquals('a'.code, DesktopInputMapper.composeWithDeadAccent('\u00B4'.code, 'a'.code))
+    }
+
+    @Test
+    fun resetCancelsPendingHorizontalScrollReleaseTimer() {
+        val sink = FakeInputSink(displayMode = DisplayMode.FREEFORM_APP, videoWidth = 832, videoHeight = 1312)
+        val now = 11_000L
+        val timers = mutableListOf<Pair<Long, Runnable>>()
+        val mapper = createMapper(sink, { now }, timers)
+
+        mapper.handleScrollValues(sink, 1.0f, 0f, 350f, 500f, 600, 1000, 832, 1312)
+        assertEquals(1, timers.size)
+
+        mapper.reset()
+        assertTrue(timers.isEmpty())
+    }
 }

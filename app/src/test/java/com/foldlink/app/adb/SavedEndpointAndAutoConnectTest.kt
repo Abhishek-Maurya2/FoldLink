@@ -252,17 +252,33 @@ class SavedEndpointAndAutoConnectTest {
     }
 
     @Test
-    fun `backoff tracker applies pairing cooldown and resets on new port`() {
+    fun `backoff tracker separates pairing cooldown from port-specific retry backoff`() {
         val tracker = CandidateBackoffTracker(baseBackoffMs = 2_000L, maxBackoffMs = 60_000L, pairingCooldownMs = 300_000L)
         assertTrue(tracker.canAttempt("dev1", 38123, nowMs = 1_000L))
 
+        // Transient failure backs off on the same port, but resets on a new port
         tracker.recordFailure("dev1", 38123, pairingRequired = false, nowMs = 1_000L)
         assertFalse(tracker.canAttempt("dev1", 38123, nowMs = 2_500L))
+        assertEquals(3_000L, tracker.nextAllowedAtMs("dev1", 38123, nowMs = 2_500L))
         assertTrue(tracker.canAttempt("dev1", 38123, nowMs = 3_000L))
 
-        tracker.recordFailure("dev1", 38123, pairingRequired = true, nowMs = 3_000L)
+        tracker.recordFailure("dev1", 38123, pairingRequired = false, nowMs = 3_000L)
+        assertFalse(tracker.canAttempt("dev1", 38123, nowMs = 3_500L))
+        assertTrue(tracker.canAttempt("dev1", 40000, nowMs = 3_500L))
+
+        // Pairing failure applies candidate-level cooldown across port changes and resetTransientBackoffs()
+        tracker.recordFailure("dev1", 38123, pairingRequired = true, nowMs = 4_000L)
         assertFalse(tracker.canAttempt("dev1", 38123, nowMs = 100_000L))
-        // New port clears pairing cooldown immediately
-        assertTrue(tracker.canAttempt("dev1", 40000, nowMs = 100_000L))
+        assertFalse(tracker.canAttempt("dev1", 40000, nowMs = 100_000L))
+
+        tracker.resetTransientBackoffs()
+        assertFalse(tracker.canAttempt("dev1", 40000, nowMs = 100_000L))
+        assertTrue(tracker.canAttempt("dev1", 40000, nowMs = 304_000L))
+
+        // recordSuccess / resetCandidate clears pairing cooldown immediately
+        tracker.recordFailure("dev1", 38123, pairingRequired = true, nowMs = 400_000L)
+        assertFalse(tracker.canAttempt("dev1", 38123, nowMs = 410_000L))
+        tracker.recordSuccess("dev1")
+        assertTrue(tracker.canAttempt("dev1", 38123, nowMs = 410_000L))
     }
 }

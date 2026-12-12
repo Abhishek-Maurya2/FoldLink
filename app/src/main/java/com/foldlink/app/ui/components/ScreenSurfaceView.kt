@@ -121,7 +121,7 @@ fun PhoneVideoSurface(
     modifier: Modifier = Modifier
 ) {
     val videoRatio = if (videoWidth > 0 && videoHeight > 0) {
-        (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.30f, 3.2f)
+        (videoWidth.toFloat() / videoHeight.toFloat()).coerceIn(0.15f, 6.5f)
     } else {
         9f / 16f
     }

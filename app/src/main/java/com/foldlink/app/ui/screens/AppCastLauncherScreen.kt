@@ -2,6 +2,7 @@ package com.foldlink.app.ui.screens
 
 import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
+import android.util.LruCache
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -81,16 +82,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,6 +103,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.foldlink.app.BuildConfig
 import com.foldlink.app.FoldLinkCoreState
 import com.foldlink.app.R
@@ -187,6 +188,7 @@ fun AppCastLauncherScreen(
     onMediaControl: (key: String, action: String, positionMs: Long?) -> Unit = { _, _, _ -> },
     onDismissNotification: (key: String) -> Unit = {},
     onRefreshNotifications: () -> Unit = {},
+    notifIconRevision: Int = 0,
     onCopyDiagnostics: () -> String,
     onUpdateSettings: ((StreamSettings) -> StreamSettings) -> Unit,
     onClearBanners: () -> Unit
@@ -609,6 +611,7 @@ fun AppCastLauncherScreen(
                     onDismissNotification = onDismissNotification,
                     onRefreshNotifications = onRefreshNotifications,
                     onMediaControl = onMediaControl,
+                    cachedIconRevision = notifIconRevision,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -977,15 +980,36 @@ private fun PhoneAudioMediaStrip(
     }
 }
 
+private val appIconBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+}
+
+@Composable
+private fun rememberAppIconImageBitmap(
+    iconPath: String?,
+    loadIconBitmap: (String?) -> Bitmap?
+): ImageBitmap? {
+    if (iconPath.isNullOrBlank()) return null
+    var bitmap by remember(iconPath) { mutableStateOf(appIconBitmapCache.get(iconPath)) }
+    LaunchedEffect(iconPath) {
+        if (bitmap == null) {
+            val loaded = withContext(Dispatchers.IO) { loadIconBitmap(iconPath) }
+            if (loaded != null) {
+                appIconBitmapCache.put(iconPath, loaded)
+            }
+            bitmap = loaded
+        }
+    }
+    return remember(bitmap) { bitmap?.asImageBitmap() }
+}
+
 @Composable
 private fun RecentChipTile(
     app: RemoteAppInfo,
     loadIconBitmap: (String?) -> Bitmap?,
     onClick: () -> Unit
 ) {
-    val iconBitmap by produceState<Bitmap?>(initialValue = null, key1 = app.iconPath) {
-        value = withContext(Dispatchers.IO) { loadIconBitmap(app.iconPath) }
-    }
+    val iconBitmap = rememberAppIconImageBitmap(app.iconPath, loadIconBitmap)
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = FoldLinkColors.SurfaceCard,
@@ -998,7 +1022,7 @@ private fun RecentChipTile(
         ) {
             if (iconBitmap != null) {
                 Image(
-                    bitmap = iconBitmap!!.asImageBitmap(),
+                    bitmap = iconBitmap,
                     contentDescription = app.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -1031,9 +1055,7 @@ private fun AppCastIconTile(
     val s = LocalStrings.current
     var showModeMenu by remember { mutableStateOf(false) }
 
-    val iconBitmap by produceState<Bitmap?>(initialValue = null, key1 = app.iconPath) {
-        value = withContext(Dispatchers.IO) { loadIconBitmap(app.iconPath) }
-    }
+    val iconBitmap = rememberAppIconImageBitmap(app.iconPath, loadIconBitmap)
 
     Box(contentAlignment = Alignment.TopCenter) {
         Column(
@@ -1051,7 +1073,7 @@ private fun AppCastIconTile(
             Box {
                 if (iconBitmap != null) {
                     Image(
-                        bitmap = iconBitmap!!.asImageBitmap(),
+                        bitmap = iconBitmap,
                         contentDescription = app.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -1419,7 +1441,11 @@ private fun CompactSettingsPanel(
     var showLogConsole by remember { mutableStateOf(false) }
     var developerTapCount by remember { mutableStateOf(0) }
     val showDeveloperLogs = developerTapCount >= 5
-    val diagLines by DiagnosticLogBuffer.entries.collectAsState()
+    val diagLines by if (showLogConsole) {
+        DiagnosticLogBuffer.entries.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
     val selectedLang = AppLanguage.fromCode(settings.languageCode)
 
     Column(
@@ -1578,7 +1604,7 @@ private fun CompactSettingsPanel(
                     OutlinedButton(onClick = { showLogConsole = !showLogConsole }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.BugReport, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (showLogConsole) s.hideLogs else "${s.viewLogs} (${diagLines.size})", fontSize = 11.5.sp)
+                        Text(if (showLogConsole) s.hideLogs else s.viewLogs, fontSize = 11.5.sp)
                     }
                     Button(onClick = { onCopyDiagnostics() }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -1649,11 +1675,14 @@ private fun CompactSetupView(
     var manualHost by remember { mutableStateOf("") }
     var manualPort by remember { mutableStateOf("5555") }
 
+    var lastAutoFilledPairingService by remember { mutableStateOf<String?>(null) }
     val firstPairing = state.wifiPairingDevices.firstOrNull()
-    LaunchedEffect(firstPairing) {
-        if (firstPairing != null) {
-            pairHost = firstPairing.host
-            pairPort = firstPairing.port.toString()
+    LaunchedEffect(firstPairing?.serviceName) {
+        val serviceName = firstPairing?.serviceName
+        if (firstPairing != null && serviceName != lastAutoFilledPairingService) {
+            lastAutoFilledPairingService = serviceName
+            if (pairHost.isBlank()) pairHost = firstPairing.host
+            if (pairPort.isBlank()) pairPort = firstPairing.port.toString()
             showPairingForm = true
         }
     }

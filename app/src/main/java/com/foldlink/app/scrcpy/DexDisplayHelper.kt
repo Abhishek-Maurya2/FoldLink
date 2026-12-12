@@ -86,7 +86,11 @@ object DexDisplayHelper {
                     blockBuf.clear()
                 }
                 val id = GET_DISPLAYS_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
-                if (id != null) currentBlockId = id
+                if (trimmed.startsWith("DisplayDeviceInfo{")) {
+                    currentBlockId = id
+                } else if (id != null) {
+                    currentBlockId = id
+                }
                 blockBuf.append(trimmed).append('\n')
             } else {
                 blockBuf.append(trimmed).append('\n')

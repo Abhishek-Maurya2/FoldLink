@@ -16,12 +16,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.foldlink.app.device.RemoteAppInfo
 import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.LocalStrings
@@ -68,13 +68,14 @@ class MainActivity : ComponentActivity() {
         }
         startKeepAliveService()
 
-        val handledUsb = handleIncomingIntent(intent)
-        if (!handledUsb) {
+        val handledIntent = handleIncomingIntent(intent)
+        if (!handledIntent) {
             controller.tryAutoReconnectIfConfigured()
         }
 
         setContent {
-            val state by controller.state.collectAsState()
+            val state by controller.state.collectAsStateWithLifecycle()
+            val notifIconRevision by controller.notificationSyncManager.cachedIconRevision.collectAsStateWithLifecycle()
             val resolvedLang = AppLanguage.resolve(state.settings.languageCode)
             val appStrings = stringsFor(resolvedLang)
             val layoutDirection = if (resolvedLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
                         onMediaControl = controller::sendInAppMediaControl,
                         onDismissNotification = controller::dismissInAppNotification,
                         onRefreshNotifications = controller::requestNotifSyncRefresh,
+                        notifIconRevision = notifIconRevision,
                         onCopyDiagnostics = controller::copyDiagnosticsToClipboard,
                         onUpdateSettings = controller::updateSettings,
                         onClearBanners = controller::clearBanners
@@ -149,6 +151,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         startKeepAliveService()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            controller.clipboardSyncManager.syncHostClipboardIfChanged()
+        }
     }
 
     private fun startKeepAliveService() {
@@ -202,6 +211,7 @@ class MainActivity : ComponentActivity() {
                     pendingShortcutApp = app
                     controller.tryAutoReconnectIfConfigured()
                 }
+                return true
             }
             return false
         }
