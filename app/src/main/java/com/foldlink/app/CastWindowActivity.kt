@@ -8,6 +8,8 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.WindowInsetsController
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -34,8 +36,11 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Monitor
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.PhonelinkRing
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -50,8 +55,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -89,6 +99,8 @@ import com.foldlink.app.scrcpy.ScrcpyProtocol
 import com.foldlink.app.scrcpy.ScrcpySession
 import com.foldlink.app.ui.components.InteractivePhoneSurfaceView
 import com.foldlink.app.ui.components.PhoneVideoSurface
+import com.foldlink.app.ui.theme.ExpressiveIconButtonGroup
+import com.foldlink.app.ui.theme.ExpressiveIconGroupAction
 import com.foldlink.app.ui.theme.FoldLinkColors
 import com.foldlink.app.ui.theme.FoldLinkTheme
 import com.foldlink.app.util.DiagnosticLogBuffer
@@ -129,6 +141,9 @@ class CastWindowActivity : ComponentActivity() {
     private var isAudioActiveOnThisWindow by mutableStateOf(true)
     private var isPhoneScreenOff by mutableStateOf(false)
     private var showTopBar by mutableStateOf(true)
+    private var captionBarHeightPx by mutableIntStateOf(0)
+    private var captionStartPadPx by mutableIntStateOf(0)
+    private var captionEndPadPx by mutableIntStateOf(0)
     private var selectedMirrorDisplayId by mutableStateOf<Int?>(null)
 
     @Volatile
@@ -224,9 +239,43 @@ class CastWindowActivity : ComponentActivity() {
 
         applyGooglebookTaskDescription(windowTitle, controller.loadAppIconBitmap(iconPathArg))
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 35) {
+            window.insetsController?.setSystemBarsAppearance(
+                WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND,
+                WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
+            )
+        }
+        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val cap = insets.getInsets(android.view.WindowInsets.Type.captionBar())
+                captionBarHeightPx = cap.top
+                if (Build.VERSION.SDK_INT >= 35 && cap.top > 0) {
+                    val rects = insets.getBoundingRects(android.view.WindowInsets.Type.captionBar())
+                    var leftPad = 0
+                    var rightPad = 0
+                    val midX = view.width / 2
+                    for (r in rects) {
+                        if (r.left < midX) {
+                            if (r.right > leftPad) leftPad = r.right
+                        } else {
+                            val fromRight = (view.width - r.left).coerceAtLeast(0)
+                            if (fromRight > rightPad) rightPad = fromRight
+                        }
+                    }
+                    captionStartPadPx = leftPad
+                    captionEndPadPx = rightPad
+                } else {
+                    captionStartPadPx = 0
+                    captionEndPadPx = 0
+                }
+            }
+            insets
+        }
+
         setContent {
             val coreState by controller.state.collectAsStateWithLifecycle()
-            val resolvedLang = AppLanguage.resolve(coreState.settings.languageCode)
+            val resolvedLang = AppLanguage.resolve(null)
             val appStrings = stringsFor(resolvedLang)
             val layoutDirection = if (resolvedLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
@@ -256,9 +305,13 @@ class CastWindowActivity : ComponentActivity() {
                         liveFps = liveFps,
                         liveDecodeMs = liveDecodeMs,
                         usingDirectLan = usingDirectLan,
+                        isPersistentAudioOn = coreState.settings.audioEnabled,
                         isMuted = coreState.audioMuted || !coreState.audioStreaming,
                         isPhoneScreenOff = isPhoneScreenOff,
                         showTopBar = showTopBar,
+                        captionBarHeightPx = captionBarHeightPx,
+                        captionStartPadPx = captionStartPadPx,
+                        captionEndPadPx = captionEndPadPx,
                         inputMapper = inputMapper,
                         onSurfaceAvailable = { surf ->
                             activeSurface = surf
@@ -284,10 +337,10 @@ class CastWindowActivity : ComponentActivity() {
                         onPowerKey = { session?.sendPowerKey() },
                         onSelectMirrorDisplay = { dispId -> selectMirrorDisplay(dispId) },
                         onRotate = { session?.rotateDevice() },
-                        onToggleMute = {
-                            if (!coreState.audioStreaming) controller.restartAudioBridge()
-                            else controller.toggleAudioMuted()
+                        onTogglePersistentAudio = {
+                            controller.updateSettings { it.copy(audioEnabled = !it.audioEnabled) }
                         },
+                        onToggleMute = { controller.toggleAudioMuted() },
                         onToggleScreenOff = { togglePhoneScreenPower() },
                         onPaste = { controller.clipboardSyncManager.pushCurrentHostClipboard(paste = true) },
                         onAnswerCall = { controller.answerPhoneCall() },
@@ -760,9 +813,13 @@ private fun CastWindowContent(
     liveFps: Int,
     liveDecodeMs: Int,
     usingDirectLan: Boolean,
+    isPersistentAudioOn: Boolean,
     isMuted: Boolean,
     isPhoneScreenOff: Boolean,
     showTopBar: Boolean,
+    captionBarHeightPx: Int,
+    captionStartPadPx: Int,
+    captionEndPadPx: Int,
     inputMapper: DesktopInputMapper,
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
@@ -777,6 +834,7 @@ private fun CastWindowContent(
     onPowerKey: () -> Unit,
     onSelectMirrorDisplay: (Int?) -> Unit,
     onRotate: () -> Unit,
+    onTogglePersistentAudio: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleScreenOff: () -> Unit,
     onPaste: () -> Unit,
@@ -787,7 +845,12 @@ private fun CastWindowContent(
     onDismissInfo: () -> Unit
 ) {
     val s = LocalStrings.current
-    var showDisplayMenu by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    val captionBarDp = with(density) { captionBarHeightPx.toDp() }
+    val captionStartDp = with(density) { captionStartPadPx.toDp() }
+    val captionEndDp = with(density) { captionEndPadPx.toDp() }
+    val inCaptionBar = captionBarHeightPx > 0
 
     Column(
         modifier = Modifier
@@ -802,60 +865,58 @@ private fun CastWindowContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
-                        .padding(horizontal = 6.dp),
+                        .height(if (inCaptionBar) captionBarDp.coerceAtLeast(38.dp) else 38.dp)
+                        .padding(
+                            start = if (inCaptionBar) captionStartDp + 6.dp else 8.dp,
+                            end = if (inCaptionBar) captionEndDp + 6.dp else 8.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    MiniBarIcon(Icons.AutoMirrored.Rounded.ArrowBack, s.navBack, onClick = onBack)
-                    if (mode == DisplayMode.NATIVE_MIRROR) {
-                        MiniBarIcon(Icons.Rounded.Home, s.navHome, onClick = onHome)
-                        MiniBarIcon(Icons.Rounded.ViewAgenda, s.navRecents, onClick = onRecents)
-
-                        Spacer(modifier = Modifier.width(3.dp))
-
-                        Box {
-                            val currentDispLabel = if (mirrorDisplayId == null) {
-                                s.displayAuto
-                            } else {
-                                "${s.displayNumberPrefix}$mirrorDisplayId"
-                            }
-                            FormatTogglePill(
-                                icon = Icons.Rounded.Monitor,
-                                label = currentDispLabel,
-                                selected = true,
-                                onClick = { showDisplayMenu = true }
+                    val navActions = buildList {
+                        add(
+                            ExpressiveIconGroupAction(
+                                icon = { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = s.navBack, modifier = Modifier.size(16.dp)) },
+                                contentDescription = s.navBack,
+                                onClick = onBack
                             )
-                            DropdownMenu(
-                                expanded = showDisplayMenu,
-                                onDismissRequest = { showDisplayMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(s.displayAutoFollowFold, fontSize = 13.sp) },
-                                    onClick = {
-                                        showDisplayMenu = false
-                                        onSelectMirrorDisplay(null)
-                                    }
+                        )
+                        if (mode == DisplayMode.NATIVE_MIRROR) {
+                            add(
+                                ExpressiveIconGroupAction(
+                                    icon = { Icon(Icons.Rounded.Home, contentDescription = s.navHome, modifier = Modifier.size(16.dp)) },
+                                    contentDescription = s.navHome,
+                                    onClick = onHome
                                 )
-                                availableDisplays.forEach { d ->
-                                    val dispLabel = if (d.id == 0) {
-                                        s.primaryDisplayLabel
-                                    } else {
-                                        "${s.displayGenericPrefix} ${d.id}"
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(dispLabel, fontSize = 13.sp) },
-                                        onClick = {
-                                            showDisplayMenu = false
-                                            onSelectMirrorDisplay(d.id)
-                                        }
-                                    )
-                                }
-                            }
+                            )
+                            add(
+                                ExpressiveIconGroupAction(
+                                    icon = { Icon(Icons.Rounded.ViewAgenda, contentDescription = s.navRecents, modifier = Modifier.size(16.dp)) },
+                                    contentDescription = s.navRecents,
+                                    onClick = onRecents
+                                )
+                            )
                         }
                     }
+                    ExpressiveIconButtonGroup(
+                        items = navActions,
+                        buttonHeight = 30.dp,
+                        horizontalPadding = 8.dp
+                    )
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    if (inCaptionBar) {
+                        Text(
+                            text = title,
+                            color = FoldLinkColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
 
                     if (liveFps > 0 || usingDirectLan) {
                         val badge = buildString {
@@ -869,35 +930,174 @@ private fun CastWindowContent(
                             fontSize = 10.sp,
                             fontWeight = if (usingDirectLan) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
-                            overflow = TextOverflow.Clip,
-                            modifier = Modifier.padding(end = 5.dp)
+                            overflow = TextOverflow.Clip
                         )
                     }
 
-                    if (mode == DisplayMode.NATIVE_MIRROR) {
-                        MiniBarIcon(Icons.AutoMirrored.Rounded.VolumeDown, s.volDownDesc, onClick = onVolumeDown)
-                        MiniBarIcon(Icons.AutoMirrored.Rounded.VolumeUp, s.volUpDesc, onClick = onVolumeUp)
-                        MiniBarIcon(Icons.Rounded.PowerSettingsNew, s.powerDesc, onClick = onPowerKey)
-                        MiniBarIcon(
-                            if (isPhoneScreenOff) Icons.Rounded.PhonelinkLock else Icons.Rounded.PhonelinkRing,
-                            s.turnOffPhysicalScreenDesc,
-                            active = isPhoneScreenOff,
-                            onClick = onToggleScreenOff
+                    val audioActions = buildList {
+                        add(
+                            ExpressiveIconGroupAction(
+                                icon = {
+                                    Icon(
+                                        if (isPersistentAudioOn) Icons.Rounded.Headphones else Icons.Rounded.HeadsetOff,
+                                        contentDescription = s.phoneAudioDesc,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                contentDescription = s.phoneAudioDesc,
+                                selected = isPersistentAudioOn,
+                                onClick = onTogglePersistentAudio
+                            )
                         )
-                        MiniBarIcon(Icons.Rounded.ScreenRotation, s.rotateDesc, onClick = onRotate)
-                    } else {
-                        MiniBarIcon(Icons.Rounded.ContentPaste, s.pasteAction, onClick = onPaste)
-                        MiniBarIcon(
-                            if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            s.phoneAudioDesc,
-                            active = !isMuted,
-                            onClick = onToggleMute
-                        )
+                        if (isPersistentAudioOn) {
+                            add(
+                                ExpressiveIconGroupAction(
+                                    icon = {
+                                        Icon(
+                                            if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                            contentDescription = s.mutePhoneAudioDesc,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    contentDescription = s.mutePhoneAudioDesc,
+                                    selected = !isMuted,
+                                    onClick = onToggleMute
+                                )
+                            )
+                        }
                     }
-                    if (isAppWindow) {
-                        MiniBarIcon(Icons.Rounded.Refresh, s.restartSessionDesc, onClick = onRestartSession)
+                    ExpressiveIconButtonGroup(
+                        items = audioActions,
+                        buttonHeight = 30.dp,
+                        horizontalPadding = 8.dp
+                    )
+
+                    Box {
+                        FilledTonalIconButton(
+                            onClick = { showOverflowMenu = true },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = s.optionsDesc, modifier = Modifier.size(16.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            if (mode == DisplayMode.NATIVE_MIRROR) {
+                                DropdownMenuItem(
+                                    text = { Text(s.turnOffPhysicalScreenDesc, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isPhoneScreenOff) Icons.Rounded.PhonelinkLock else Icons.Rounded.PhonelinkRing,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onToggleScreenOff()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.rotateDesc, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.ScreenRotation, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onRotate()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.volUpDesc, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onVolumeUp()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.volDownDesc, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onVolumeDown()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.powerDesc, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onPowerKey()
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (mirrorDisplayId == null) "✓ ${s.displayAutoFollowFold}" else s.displayAutoFollowFold,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Monitor, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onSelectMirrorDisplay(null)
+                                    }
+                                )
+                                availableDisplays.forEach { d ->
+                                    val dispLabel = if (d.id == 0) {
+                                        s.primaryDisplayLabel
+                                    } else {
+                                        "${s.displayGenericPrefix} ${d.id}"
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (mirrorDisplayId == d.id) "✓ $dispLabel" else dispLabel,
+                                                fontSize = 13.sp
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onSelectMirrorDisplay(d.id)
+                                        }
+                                    )
+                                }
+                                HorizontalDivider()
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text(s.pasteAction, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onPaste()
+                                    }
+                                )
+                            }
+                            if (isAppWindow) {
+                                DropdownMenuItem(
+                                    text = { Text(s.restartSessionDesc, fontSize = 13.sp) },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onRestartSession()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(s.hideBarDesc, fontSize = 13.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.ExpandLess, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleTopBar()
+                                }
+                            )
+                        }
                     }
-                    MiniBarIcon(Icons.Rounded.ExpandLess, s.hideBarDesc, onClick = onToggleTopBar)
                 }
             }
         }
@@ -1097,55 +1297,5 @@ private fun CastWindowContent(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MiniBarIcon(
-    icon: ImageVector,
-    desc: String,
-    active: Boolean = false,
-    onClick: () -> Unit
-) {
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(28.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = desc,
-            tint = if (active) FoldLinkColors.PrimaryCyan else FoldLinkColors.TextSecondary,
-            modifier = Modifier.size(16.dp)
-        )
-    }
-}
-
-@Composable
-private fun FormatTogglePill(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val bg = if (selected) FoldLinkColors.PrimaryCyan else Color.Transparent
-    val fg = if (selected) Color(0xFF062E6F) else FoldLinkColors.TextSecondary
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(14.dp))
-        Text(
-            text = label,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

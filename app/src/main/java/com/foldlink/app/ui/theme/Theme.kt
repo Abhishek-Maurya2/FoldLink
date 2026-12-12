@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,7 +172,9 @@ data class ExpressiveIconGroupAction(
 @Composable
 fun ExpressiveIconButtonGroup(
     items: List<ExpressiveIconGroupAction>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    buttonHeight: Dp = 38.dp,
+    horizontalPadding: Dp = 12.dp
 ) {
     Row(
         modifier = modifier,
@@ -184,8 +187,8 @@ fun ExpressiveIconButtonGroup(
                 Button(
                     onClick = item.onClick,
                     shape = shape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(38.dp)
+                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 0.dp),
+                    modifier = Modifier.height(buttonHeight)
                 ) {
                     item.icon()
                 }
@@ -197,8 +200,8 @@ fun ExpressiveIconButtonGroup(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(38.dp)
+                    contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 0.dp),
+                    modifier = Modifier.height(buttonHeight)
                 ) {
                     item.icon()
                 }

@@ -2,6 +2,7 @@ package com.foldlink.app.ui.screens
 
 import android.graphics.Bitmap
 import android.hardware.usb.UsbDevice
+import android.media.session.PlaybackState
 import android.util.LruCache
 import android.view.KeyEvent
 import androidx.compose.animation.AnimatedVisibility
@@ -44,14 +45,21 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HeadsetOff
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -145,6 +153,7 @@ import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import com.foldlink.app.ui.components.NotificationCenterPanel
+import com.foldlink.app.notifications.PhoneNotifKind
 import com.foldlink.app.ui.theme.ExpressiveButtonGroup
 import com.foldlink.app.ui.theme.ExpressiveGroupAction
 import com.foldlink.app.ui.theme.ExpressiveIconButtonGroup
@@ -255,52 +264,80 @@ fun AppCastLauncherScreen(
                 onPairWifi = onPairWifi,
                 onRemoveSaved = onRemoveSaved,
                 onToggleSavedAutoConnect = onToggleSavedAutoConnect,
-                onDisconnect = onDisconnect,
-                onSelectLanguage = { lang -> onUpdateSettings { it.copy(languageCode = lang.code) } }
+                onDisconnect = onDisconnect
             )
             return
         }
 
         val profile = state.deviceProfile!!
 
-        // ---- MULTI-DEVICE SOURCE SELECTOR BAR ----
+        // ---- TOP HEADER: M3E DEVICE SWITCHER PILL + OPTIONS ----
+        val transportShort = if (profile.transportType == AdbTransportType.USB) "USB-C" else "Wi-Fi"
+        val transportIcon = if (profile.transportType == AdbTransportType.USB) Icons.Rounded.Usb else Icons.Rounded.Wifi
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(FoldLinkColors.SidebarBg)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box {
-                Row(
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    shape = CircleShape,
+                    color = FoldLinkColors.SearchPillBg,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(CircleShape)
                         .clickable { showDeviceSwitcherDropdown = true }
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(FoldLinkColors.SuccessGreen)
-                    )
-                    Text(
-                        text = profile.displayTitle,
-                        color = FoldLinkColors.TextPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Icon(
-                        Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = s.switchPhoneDesc,
-                        tint = FoldLinkColors.TextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(FoldLinkColors.SuccessGreen)
+                        )
+                        Text(
+                            text = profile.displayTitle,
+                            color = FoldLinkColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = transportIcon,
+                            contentDescription = null,
+                            tint = FoldLinkColors.PrimaryCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (state.activeCastWindowCount > 0) {
+                                "$transportShort · ${state.activeCastWindowCount}"
+                            } else {
+                                transportShort
+                            },
+                            color = FoldLinkColors.PrimaryCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = s.switchPhoneDesc,
+                            tint = FoldLinkColors.TextSecondary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
 
                 DropdownMenu(
@@ -348,59 +385,37 @@ fun AppCastLauncherScreen(
                 }
             }
 
-            val transportShort = if (profile.transportType == AdbTransportType.USB) "USB-C" else "Wi-Fi"
-            val transportIcon = if (profile.transportType == AdbTransportType.USB) Icons.Rounded.Usb else Icons.Rounded.Wifi
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            FilledTonalIconButton(
+                onClick = {
+                    activeOverlay = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                        DrawerOverlayPanel.NONE
+                    } else {
+                        DrawerOverlayPanel.OPTIONS_MENU
+                    }
+                },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        FoldLinkColors.SearchPillBg
+                    },
+                    contentColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        FoldLinkColors.TextPrimary
+                    }
+                ),
+                modifier = Modifier.size(38.dp)
             ) {
                 Icon(
-                    imageVector = transportIcon,
-                    contentDescription = null,
-                    tint = FoldLinkColors.PrimaryCyan,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = if (state.activeCastWindowCount > 0) {
-                        "$transportShort • ${state.activeCastWindowCount}"
+                    imageVector = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
+                        Icons.Rounded.KeyboardArrowUp
                     } else {
-                        transportShort
+                        Icons.Rounded.KeyboardArrowDown
                     },
-                    color = FoldLinkColors.TextSecondary,
-                    fontSize = 10.5.sp
+                    contentDescription = s.optionsDesc,
+                    modifier = Modifier.size(19.dp)
                 )
-                FilledTonalIconButton(
-                    onClick = {
-                        activeOverlay = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                            DrawerOverlayPanel.NONE
-                        } else {
-                            DrawerOverlayPanel.OPTIONS_MENU
-                        }
-                    },
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            FoldLinkColors.ChevronCircleBg
-                        },
-                        contentColor = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            FoldLinkColors.TextPrimary
-                        }
-                    ),
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = if (activeOverlay == DrawerOverlayPanel.OPTIONS_MENU) {
-                            Icons.Rounded.KeyboardArrowUp
-                        } else {
-                            Icons.Rounded.KeyboardArrowDown
-                        },
-                        contentDescription = s.optionsDesc,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
             }
         }
 
@@ -548,44 +563,6 @@ fun AppCastLauncherScreen(
                     }
                 }
 
-                val recentStripApps = remember(state.installedApps, state.recentPackages, state.settings.excludeSensitiveApps) {
-                    val map = state.installedApps.associateBy { it.packageName }
-                    state.recentPackages
-                        .filterNot { state.settings.excludeSensitiveApps && SensitiveApps.isSensitive(it) }
-                        .mapNotNull { map[it] }
-                        .take(6)
-                }
-
-                if (recentStripApps.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = s.recentsHeader,
-                            color = FoldLinkColors.TextSecondary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            recentStripApps.forEach { app ->
-                                RecentChipTile(
-                                    app = app,
-                                    loadIconBitmap = loadIconBitmap,
-                                    onClick = { onLaunchApp(app, null) }
-                                )
-                            }
-                        }
-                    }
-                }
-
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (state.isLoadingApps && filteredApps.isEmpty()) {
                         Column(
@@ -636,20 +613,12 @@ fun AppCastLauncherScreen(
                 }
             }
 
-            // ---- PERSISTENT PHONE MUSIC / AUDIO CONTROL STRIP ----
-            HorizontalDivider(color = FoldLinkColors.BorderSubtle.copy(alpha = 0.5f))
-            PhoneAudioMediaStrip(
-                audioStreaming = state.audioStreaming,
-                audioMuted = state.audioMuted,
-                onToggleMute = {
-                    if (!state.audioStreaming) onRestartAudio() else onToggleAudioMuted()
-                },
-                onPrev = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-                onPlayPause = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
-                onNext = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
-            )
-
-            // ---- M3E FOOTER: [Clipboard, Mirror, Audio] | [Sync On, Sync Off] ----
+            // ---- M3E FOOTER: [Clipboard, Mirror, Persistent Audio] | [Media Controls (when playing)] ----
+            val activeMediaNotif = remember(state.phoneNotifications) {
+                state.phoneNotifications.firstOrNull {
+                    it.kind == PhoneNotifKind.MEDIA || it.media != null
+                }
+            }
             HorizontalDivider(color = FoldLinkColors.BorderSubtle.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
@@ -682,36 +651,53 @@ fun AppCastLauncherScreen(
                         ExpressiveIconGroupAction(
                             icon = {
                                 Icon(
-                                    if (state.audioMuted || !state.audioStreaming) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = s.mutePhoneAudioDesc,
+                                    if (state.settings.audioEnabled) Icons.Rounded.Headphones else Icons.Rounded.HeadsetOff,
+                                    contentDescription = s.phoneAudioDesc,
                                     modifier = Modifier.size(18.dp)
                                 )
                             },
-                            contentDescription = s.mutePhoneAudioDesc,
-                            selected = state.audioStreaming && !state.audioMuted,
+                            contentDescription = s.phoneAudioDesc,
+                            selected = state.settings.audioEnabled,
                             onClick = {
-                                if (!state.audioStreaming) onRestartAudio() else onToggleAudioMuted()
+                                val nextAudio = !state.settings.audioEnabled
+                                onUpdateSettings { it.copy(audioEnabled = nextAudio) }
                             }
                         )
                     )
                 )
 
-                ExpressiveIconButtonGroup(
-                    items = listOf(
-                        ExpressiveIconGroupAction(
-                            icon = { Icon(Icons.Rounded.Sync, contentDescription = s.switchSyncNotifications, modifier = Modifier.size(18.dp)) },
-                            contentDescription = s.switchSyncNotifications,
-                            selected = state.settings.syncNotifications,
-                            onClick = { onUpdateSettings { it.copy(syncNotifications = true) } }
-                        ),
-                        ExpressiveIconGroupAction(
-                            icon = { Icon(Icons.Rounded.SyncDisabled, contentDescription = s.switchSyncNotifications, modifier = Modifier.size(18.dp)) },
-                            contentDescription = s.switchSyncNotifications,
-                            selected = !state.settings.syncNotifications,
-                            onClick = { onUpdateSettings { it.copy(syncNotifications = false) } }
+                if (activeMediaNotif != null) {
+                    val isPlaying = activeMediaNotif.media?.playbackState == PlaybackState.STATE_PLAYING ||
+                        activeMediaNotif.media?.playbackState == PlaybackState.STATE_BUFFERING
+                    ExpressiveIconButtonGroup(
+                        items = listOf(
+                            ExpressiveIconGroupAction(
+                                icon = { Icon(Icons.Rounded.SkipPrevious, contentDescription = s.mediaPrevDesc, modifier = Modifier.size(18.dp)) },
+                                contentDescription = s.mediaPrevDesc,
+                                selected = false,
+                                onClick = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                            ),
+                            ExpressiveIconGroupAction(
+                                icon = {
+                                    Icon(
+                                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = s.mediaPlayPauseDesc,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                contentDescription = s.mediaPlayPauseDesc,
+                                selected = isPlaying,
+                                onClick = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+                            ),
+                            ExpressiveIconGroupAction(
+                                icon = { Icon(Icons.Rounded.SkipNext, contentDescription = s.mediaNextDesc, modifier = Modifier.size(18.dp)) },
+                                contentDescription = s.mediaNextDesc,
+                                selected = false,
+                                onClick = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
+                            )
                         )
                     )
-                )
+                }
             }
         }
     }
@@ -795,64 +781,6 @@ private fun CallControlCard(
     }
 }
 
-@Composable
-private fun PhoneAudioMediaStrip(
-    audioStreaming: Boolean,
-    audioMuted: Boolean,
-    onToggleMute: () -> Unit,
-    onPrev: () -> Unit,
-    onPlayPause: () -> Unit,
-    onNext: () -> Unit
-) {
-    val s = LocalStrings.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(FoldLinkColors.SurfaceCard)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.MusicNote,
-            contentDescription = null,
-            tint = if (audioStreaming && !audioMuted) FoldLinkColors.SuccessGreen else FoldLinkColors.TextSecondary,
-            modifier = Modifier.size(15.dp)
-        )
-        Text(
-            text = when {
-                !audioStreaming -> s.audioOffTap
-                audioMuted -> s.audioMuted
-                else -> s.audioStreamingToHost
-            },
-            color = if (audioStreaming && !audioMuted) FoldLinkColors.TextPrimary else FoldLinkColors.TextSecondary,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .clickable { onToggleMute() }
-        )
-        IconButton(onClick = onPrev, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.SkipPrevious, contentDescription = s.mediaPrevDesc, tint = FoldLinkColors.TextPrimary, modifier = Modifier.size(17.dp))
-        }
-        IconButton(onClick = onPlayPause, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = s.mediaPlayPauseDesc, tint = FoldLinkColors.PrimaryCyan, modifier = Modifier.size(19.dp))
-        }
-        IconButton(onClick = onNext, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Rounded.SkipNext, contentDescription = s.mediaNextDesc, tint = FoldLinkColors.TextPrimary, modifier = Modifier.size(17.dp))
-        }
-        IconButton(onClick = onToggleMute, modifier = Modifier.size(28.dp)) {
-            Icon(
-                if (audioMuted || !audioStreaming) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = s.mutePhoneAudioDesc,
-                tint = if (audioStreaming && !audioMuted) FoldLinkColors.PrimaryCyan else FoldLinkColors.TextSecondary,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
 private val appIconBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
 }
@@ -874,46 +802,6 @@ private fun rememberAppIconImageBitmap(
         }
     }
     return remember(bitmap) { bitmap?.asImageBitmap() }
-}
-
-@Composable
-private fun RecentChipTile(
-    app: RemoteAppInfo,
-    loadIconBitmap: (String?) -> Bitmap?,
-    onClick: () -> Unit
-) {
-    val iconBitmap = rememberAppIconImageBitmap(app.iconPath, loadIconBitmap)
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = FoldLinkColors.SurfaceCard,
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (iconBitmap != null) {
-                Image(
-                    bitmap = iconBitmap,
-                    contentDescription = app.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                )
-            } else {
-                AppMonogramBadge(name = app.name, packageName = app.packageName, sizeDp = 22)
-            }
-            Text(
-                text = app.name,
-                color = FoldLinkColors.TextPrimary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1316,7 +1204,6 @@ private fun CompactSettingsPanel(
     } else {
         remember { mutableStateOf(emptyList()) }
     }
-    val selectedLang = AppLanguage.fromCode(settings.languageCode)
 
     Column(
         modifier = Modifier
@@ -1340,25 +1227,6 @@ private fun CompactSettingsPanel(
                 }
             )
             TextButton(onClick = onClose) { Text(s.backLabel) }
-        }
-
-        // Language selector (Auto system detection + 11 languages)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Rounded.Language, contentDescription = null, tint = FoldLinkColors.PrimaryCyan, modifier = Modifier.size(16.dp))
-            Text(s.languageSectionLabel, color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
-        }
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            AppLanguage.selectableLanguages.forEach { lang ->
-                val chipLabel = if (lang == AppLanguage.AUTO) s.languageAutoLabel else lang.nativeName
-                FilterChip(
-                    selected = selectedLang == lang,
-                    onClick = { onUpdate { it.copy(languageCode = lang.code) } },
-                    label = { Text(chipLabel, fontSize = 11.5.sp) }
-                )
-            }
         }
 
         ExpressiveButtonGroup(
@@ -1814,13 +1682,11 @@ private fun CompactSetupView(
     onPairWifi: (String, Int, String) -> Unit,
     onRemoveSaved: (SavedWifiEndpoint) -> Unit,
     onToggleSavedAutoConnect: (String, Boolean) -> Unit,
-    onDisconnect: () -> Unit,
-    onSelectLanguage: (AppLanguage) -> Unit
+    onDisconnect: () -> Unit
 ) {
     val s = LocalStrings.current
     var showPairingForm by remember { mutableStateOf(false) }
     var showManualIp by remember { mutableStateOf(false) }
-    var showLangMenu by remember { mutableStateOf(false) }
 
     var pairHost by remember { mutableStateOf("") }
     var pairPort by remember { mutableStateOf("") }
@@ -1843,8 +1709,6 @@ private fun CompactSetupView(
 
     val busy = state.connectionStatus == ConnectionStatus.CONNECTING ||
         state.connectionStatus == ConnectionStatus.RECONNECTING
-    val currentLangPref = AppLanguage.fromCode(state.settings.languageCode)
-    val resolvedLang = AppLanguage.resolve(state.settings.languageCode)
 
     Column(
         modifier = Modifier
@@ -1853,61 +1717,13 @@ private fun CompactSetupView(
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top utility bar: Back/Disconnect + Quick Language Picker
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (showBackToDrawer) {
+        if (showBackToDrawer) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TextButton(onClick = onBackToDrawer) { Text(s.backToDrawer, fontSize = 12.sp) }
-            } else {
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = FoldLinkColors.SurfaceCard,
-                        border = BorderStroke(1.dp, FoldLinkColors.BorderSubtle),
-                        modifier = Modifier.clickable { showLangMenu = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Rounded.Language, contentDescription = s.languageSectionLabel, tint = FoldLinkColors.PrimaryCyan, modifier = Modifier.size(15.dp))
-                            Text(
-                                text = if (currentLangPref == AppLanguage.AUTO) "${resolvedLang.nativeName} (Auto)" else currentLangPref.nativeName,
-                                color = FoldLinkColors.TextPrimary,
-                                fontSize = 11.5.sp
-                            )
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = FoldLinkColors.TextSecondary, modifier = Modifier.size(14.dp))
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showLangMenu,
-                        onDismissRequest = { showLangMenu = false }
-                    ) {
-                        AppLanguage.selectableLanguages.forEach { lang ->
-                            val label = if (lang == AppLanguage.AUTO) s.languageAutoLabel else lang.nativeName
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (lang == currentLangPref) "✓ $label" else label,
-                                        fontWeight = if (lang == currentLangPref) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 13.sp
-                                    )
-                                },
-                                onClick = {
-                                    showLangMenu = false
-                                    onSelectLanguage(lang)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (showBackToDrawer) {
                 TextButton(onClick = onDisconnect) { Text(s.disconnectLabel, color = FoldLinkColors.DangerRed, fontSize = 12.sp) }
             }
         }

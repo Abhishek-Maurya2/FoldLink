@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by controller.state.collectAsStateWithLifecycle()
             val notifIconRevision by controller.notificationSyncManager.cachedIconRevision.collectAsStateWithLifecycle()
-            val resolvedLang = AppLanguage.resolve(state.settings.languageCode)
+            val resolvedLang = AppLanguage.resolve(null)
             val appStrings = stringsFor(resolvedLang)
             val layoutDirection = if (resolvedLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
