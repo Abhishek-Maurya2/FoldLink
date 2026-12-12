@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         startKeepAliveService()
+        controller.onHostAppResumed()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

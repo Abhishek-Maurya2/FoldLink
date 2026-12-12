@@ -458,10 +458,9 @@ class PhoneNotificationSyncManager(
         synchronized(lock) {
             inSyncBatch = false
             syncSnapshotKeys.clear()
-            val deferredSummaries = pendingSummaryPkgs.toList()
             pendingSummaryPkgs.clear()
             val staleKeys = activeMap.keys.filter { it !in keepSet }
-            val touchedPkgs = HashSet<String>(deferredSummaries)
+            val touchedPkgs = HashSet<String>()
             staleKeys.forEach { key ->
                 val removed = activeMap.remove(key)
                 removed?.let { touchedPkgs.add(it.pkg) }
@@ -550,15 +549,17 @@ class PhoneNotificationSyncManager(
                         .thenByDescending { it.whenMs }
                 )
                 .take(MAX_SHADE_NOTIFICATIONS)
-            val touchedPkgs = HashSet<String>()
             items.forEach { notif ->
                 val channelId = selectChannelId(notif)
                 val appIconFile = resolveAppIconFile(notif.pkg)
-                shadeAdapter.postNotification(notif, channelId, appIconFile)
                 shadePostedKeys.add(notif.key)
-                touchedPkgs.add(notif.pkg)
+                if (!isMediaNotification(notif)) {
+                    // Post/update the per-app group summary BEFORE the child so Android GroupHelper
+                    // never sees 4+ unsummarized children in a burst and auto-bundles them under "l".
+                    refreshShadeSummaryLocked(notif.pkg)
+                }
+                shadeAdapter.postNotification(notif, channelId, appIconFile)
             }
-            touchedPkgs.forEach { refreshShadeSummaryLocked(it) }
         }
     }
 
@@ -572,11 +573,7 @@ class PhoneNotificationSyncManager(
                 if (shadePostedKeys.remove(victim.key)) {
                     markProgrammaticCancel(victim.key)
                     shadeAdapter.cancelNotification(victim.key)
-                    if (!inSyncBatch) {
-                        refreshShadeSummaryLocked(victim.pkg)
-                    } else {
-                        pendingSummaryPkgs.add(victim.pkg)
-                    }
+                    refreshShadeSummaryLocked(victim.pkg)
                 }
             } else if (shadePriorityScore(notif) <= 1) {
                 return
@@ -584,13 +581,13 @@ class PhoneNotificationSyncManager(
         }
         val channelId = selectChannelId(notif)
         val appIconFile = resolveAppIconFile(notif.pkg)
-        shadeAdapter.postNotification(notif, channelId, appIconFile)
         shadePostedKeys.add(notif.key)
-        if (inSyncBatch) {
-            pendingSummaryPkgs.add(notif.pkg)
-        } else {
+        if (!isMediaNotification(notif)) {
+            // Always post/update the per-app summary BEFORE the child notification, even during
+            // bulk reconnect sync, so Android never auto-groups synced notifications under one banner.
             refreshShadeSummaryLocked(notif.pkg)
         }
+        shadeAdapter.postNotification(notif, channelId, appIconFile)
     }
 
     private fun refreshShadeSummaryLocked(pkg: String) {
