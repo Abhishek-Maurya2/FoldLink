@@ -588,7 +588,7 @@ class FoldLinkController(private val appContext: Context) {
         }
     }
 
-    fun currentStrings(): AppStrings = stringsFor(AppLanguage.resolve(null))
+    fun currentStrings(): AppStrings = stringsForCode(AppLanguage.AUTO.code)
 
     private fun hostDisplayName(): String {
         val model = Build.MODEL?.trim().orEmpty()

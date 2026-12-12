@@ -153,7 +153,7 @@ import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.LocalStrings
 import com.foldlink.app.scrcpy.ScrcpyServerDeployer
 import com.foldlink.app.ui.components.NotificationCenterPanel
-import com.foldlink.app.notifications.PhoneNotifKind
+import com.foldlink.app.companion.PhoneNotifKind
 import com.foldlink.app.ui.theme.ExpressiveButtonGroup
 import com.foldlink.app.ui.theme.ExpressiveGroupAction
 import com.foldlink.app.ui.theme.ExpressiveIconButtonGroup

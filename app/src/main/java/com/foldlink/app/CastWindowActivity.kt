@@ -1131,12 +1131,17 @@ private fun CastWindowContent(
                         Text(s.answerCall, fontSize = 11.sp, color = Color.White)
                     }
                 } else {
-                    MiniBarIcon(
-                        Icons.Rounded.SpeakerPhone,
-                        s.phoneSpeaker,
-                        active = callStatus.speakerOn,
-                        onClick = onToggleCallSpeaker
-                    )
+                    IconButton(
+                        onClick = onToggleCallSpeaker,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SpeakerPhone,
+                            contentDescription = s.phoneSpeaker,
+                            tint = if (callStatus.speakerOn) FoldLinkColors.PrimaryCyan else Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 Button(
                     onClick = onEndCall,
