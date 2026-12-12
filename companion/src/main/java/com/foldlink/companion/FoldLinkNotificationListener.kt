@@ -970,7 +970,7 @@ class FoldLinkNotificationListener : NotificationListenerService() {
             if (!existingIntents.add(pi)) continue
             @Suppress("DEPRECATION")
             val action = Notification.Action.Builder(null, title, pi)
-                .setShowsUserInterface(showsUi)
+                .addExtras(Bundle().apply { putBoolean("android.support.action.showsUserInterface", showsUi) })
                 .build()
             out.add(action)
         }

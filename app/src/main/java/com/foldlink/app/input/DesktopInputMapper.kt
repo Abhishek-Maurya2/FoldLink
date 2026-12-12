@@ -976,8 +976,6 @@ class DesktopInputMapper(
                     pointerId = ScrcpyProtocol.POINTER_ID_MOUSE,
                     x = vx,
                     y = vy,
-                    width = vidW,
-                    height = vidH,
                     pressure = 0f,
                     actionButton = 0,
                     buttons = 0
