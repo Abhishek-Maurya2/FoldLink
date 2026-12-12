@@ -368,6 +368,7 @@ class PhoneNotificationSyncManager(
             }
 
             activeMap[notif.key] = resolvedNotif
+            programmaticCancels.remove(notif.key)
             publishStatesLocked()
 
             if (syncToSystemShade && !shouldSuppressInShade(resolvedNotif)) {
