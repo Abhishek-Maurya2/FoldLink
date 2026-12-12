@@ -297,20 +297,6 @@ class CompanionClient {
         })
     }
 
-    fun sendShowCastAod(hostName: String, statusLine: String) {
-        sendCommand(JSONObject().apply {
-            put("cmd", "SET_CAST_AOD")
-            put("host", hostName)
-            put("status", statusLine)
-        })
-    }
-
-    fun sendHideCastAod() {
-        sendCommand(JSONObject().apply {
-            put("cmd", "HIDE_CAST_AOD")
-        })
-    }
-
     fun sendNotifSyncConfig(
         enabled: Boolean,
         excludeSensitive: Boolean,

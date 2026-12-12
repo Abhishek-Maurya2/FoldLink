@@ -45,16 +45,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".CastAodActivity"
-            android:exported="true"
-            android:launchMode="singleTop"
-            android:excludeFromRecents="true"
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
-
         <service
             android:name=".CompanionBridgeService"
             android:exported="false"

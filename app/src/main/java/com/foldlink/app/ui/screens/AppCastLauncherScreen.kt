@@ -1802,7 +1802,6 @@ private fun CompactSettingsPanel(
         SettingSwitch(s.switchAutoConnectKnown, settings.autoConnectKnownDevices) { v ->
             onUpdate { it.copy(autoConnectKnownDevices = v) }
         }
-        SettingSwitch(s.switchCastAod, settings.castAodOnPhone) { v -> onUpdate { it.copy(castAodOnPhone = v) } }
         SettingSwitch(s.switchAudio, settings.audioEnabled) { v -> onUpdate { it.copy(audioEnabled = v) } }
         SettingSwitch(s.switchSyncNotifications, settings.syncNotifications) { v ->
             onUpdate { it.copy(syncNotifications = v) }

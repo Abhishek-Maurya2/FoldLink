@@ -225,7 +225,6 @@ class CompanionBridgeService : Service() {
         }
         FoldLinkNotificationListener.setBridgeHost(null)
         running.set(false)
-        dismissCastAod()
         clients.forEach { it.close() }
         clients.clear()
         _connectedClientsCount.value = 0
@@ -939,9 +938,6 @@ class CompanionBridgeService : Service() {
                     clients.remove(this)
                     _connectedClientsCount.value = clients.size
                     updatePowerLocks()
-                    if (clients.isEmpty()) {
-                        dismissCastAod()
-                    }
                 }
             }, "FoldLinkCompanion-Peer").apply {
                 isDaemon = true
@@ -1017,16 +1013,6 @@ class CompanionBridgeService : Service() {
                         put("ok", ok)
                     }.toString())
                     broadcastJson(buildCallStateJson())
-                }
-
-                "SET_CAST_AOD" -> {
-                    val host = req.optString("host", "Googlebook").ifBlank { "Googlebook" }
-                    val status = req.optString("status", "").trim()
-                    updateCastAodState(active = true, hostName = host, statusLine = status)
-                }
-
-                "HIDE_CAST_AOD" -> {
-                    dismissCastAod()
                 }
 
                 "NOTIF_SYNC_CONFIG" -> {
@@ -1250,13 +1236,6 @@ class CompanionBridgeService : Service() {
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val WIFI_AP_STATE_ENABLED = 13
 
-        data class CastAodState(
-            val active: Boolean = false,
-            val hostName: String = "Googlebook",
-            val statusLine: String = "",
-            val dismissNonce: Int = 0
-        )
-
         @Volatile
         private var activeInstance: CompanionBridgeService? = null
 
@@ -1273,26 +1252,5 @@ class CompanionBridgeService : Service() {
 
         private val _connectedClientsCount = MutableStateFlow(0)
         val connectedClientsCount: StateFlow<Int> = _connectedClientsCount.asStateFlow()
-
-        private val _castAodState = MutableStateFlow(CastAodState())
-        val castAodState: StateFlow<CastAodState> = _castAodState.asStateFlow()
-
-        fun updateCastAodState(active: Boolean, hostName: String = "Googlebook", statusLine: String = "") {
-            val prev = _castAodState.value
-            _castAodState.value = prev.copy(
-                active = active,
-                hostName = hostName.ifBlank { "Googlebook" },
-                statusLine = statusLine
-            )
-        }
-
-        fun dismissCastAod() {
-            val prev = _castAodState.value
-            _castAodState.value = prev.copy(
-                active = false,
-                statusLine = "",
-                dismissNonce = prev.dismissNonce + 1
-            )
-        }
     }
 }

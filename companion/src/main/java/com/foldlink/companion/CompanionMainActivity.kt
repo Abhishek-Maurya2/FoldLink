@@ -146,13 +146,6 @@ class CompanionMainActivity : ComponentActivity() {
                                 startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                             } catch (_: Exception) {
                             }
-                        },
-                        onPreviewAod = {
-                            val aodIntent = Intent(this, CastAodActivity::class.java).apply {
-                                putExtra(CastAodActivity.EXTRA_HOST_NAME, "FoldLink")
-                                putExtra(CastAodActivity.EXTRA_STATUS_LINE, s.previewStatusLine)
-                            }
-                            startActivity(aodIntent)
                         }
                     )
                 }
@@ -299,8 +292,7 @@ private fun CompanionUi(
     onOpenUsageSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onToggleNotifSync: (Boolean) -> Unit,
-    onOpenDevOptions: () -> Unit,
-    onPreviewAod: () -> Unit
+    onOpenDevOptions: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -381,13 +373,8 @@ private fun CompanionUi(
                     fontSize = 12.sp,
                     lineHeight = 18.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onPreviewAod) {
-                        Text(strings.previewAod)
-                    }
-                    OutlinedButton(onClick = onOpenDevOptions) {
-                        Text(strings.devOptions)
-                    }
+                OutlinedButton(onClick = onOpenDevOptions) {
+                    Text(strings.devOptions)
                 }
             }
         }

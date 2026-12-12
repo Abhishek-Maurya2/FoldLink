@@ -1425,13 +1425,6 @@ class FoldLinkController(private val appContext: Context) {
                     companionClient.connect(companionHost, CompanionClient.DEFAULT_PORT)
                 }
 
-                // Put the phone screen into sleek OLED Cast AOD mode so it stays awake for virtual displays
-                if (tuned.castAodOnPhone) {
-                    scope.launch(Dispatchers.IO) {
-                        activatePhoneCastAodSync(client, currentStrings().aodReadyStatus)
-                    }
-                }
-
                 startPostureAndHealthMonitoring(profile)
                 refreshApps(forceRefreshIcons = false)
                 true
@@ -1492,9 +1485,6 @@ class FoldLinkController(private val appContext: Context) {
         activeAdbClient = null
 
         withContext(Dispatchers.IO) {
-            if (!keepConnectingBanner) {
-                hidePhoneCastAodSync(oldClient)
-            }
             sessions.forEach {
                 try {
                     it.close()
@@ -1929,19 +1919,6 @@ class FoldLinkController(private val appContext: Context) {
             }
         }
 
-        if (prev.castAodOnPhone != next.castAodOnPhone) {
-            val client = activeAdbClient
-            if (client != null && client.isConnected) {
-                scope.launch(Dispatchers.IO) {
-                    if (next.castAodOnPhone) {
-                        activatePhoneCastAodSync(client, currentStrings().aodConnectedStatus)
-                    } else {
-                        hidePhoneCastAodSync(client)
-                    }
-                }
-            }
-        }
-
         if (prev.turnScreenOffOnApps != next.turnScreenOffOnApps ||
             prev.turnScreenOffOnMirror != next.turnScreenOffOnMirror
         ) {
@@ -1996,7 +1973,6 @@ class FoldLinkController(private val appContext: Context) {
         if (!client.isConnected) return
         if (mode == DisplayMode.NATIVE_MIRROR) {
             withContext(Dispatchers.IO) {
-                hidePhoneCastAodSync(client)
                 try {
                     val power = client.shell("timeout 3 dumpsys power 2>/dev/null | grep -m1 'mWakefulness='")
                     if (power.contains("Asleep", ignoreCase = true) ||
@@ -2010,55 +1986,15 @@ class FoldLinkController(private val appContext: Context) {
             return
         }
         scope.launch(Dispatchers.IO) {
-            if (_state.value.settings.turnScreenOffOnApps) {
-                hidePhoneCastAodSync(client)
-            } else if (_state.value.settings.castAodOnPhone) {
-                activatePhoneCastAodSync(client, windowTitle)
-            } else {
+            if (!_state.value.settings.turnScreenOffOnApps) {
                 try {
                     val power = client.shell("timeout 3 dumpsys power 2>/dev/null | grep -m1 'mWakefulness='")
                     if (power.contains("Asleep", ignoreCase = true) || power.contains("Dozing", ignoreCase = true)) {
                         client.shell("timeout 3 input keyevent KEYCODE_WAKEUP 2>/dev/null")
-                        DiagnosticLogBuffer.i(TAG, "Phone woken via KEYCODE_WAKEUP for virtual session")
+                        DiagnosticLogBuffer.i(TAG, "Phone woken via KEYCODE_WAKEUP for virtual session ($windowTitle)")
                     }
                 } catch (_: Exception) {
                 }
-            }
-        }
-    }
-
-    private fun activatePhoneCastAodSync(client: AdbClient, statusLine: String) {
-        val cleanStatus = statusLine.trim().take(60)
-        val hostName = hostDisplayName()
-        if (companionClient.isConnected.value) {
-            companionClient.sendShowCastAod(hostName, cleanStatus)
-        }
-        val escapedHost = hostName.replace("'", "'\\''")
-        val escapedStatus = cleanStatus.replace("'", "'\\''")
-        try {
-            val out = client.shell(
-                "timeout 3 am start --display 0 -n com.foldlink.companion/.CastAodActivity " +
-                    "--es host_name '$escapedHost' --es status_line '$escapedStatus' 2>&1"
-            )
-            if (out.contains("Error", ignoreCase = true) || out.contains("does not exist", ignoreCase = true)) {
-                client.shell("timeout 3 input keyevent KEYCODE_WAKEUP 2>/dev/null")
-                DiagnosticLogBuffer.i(TAG, "Cast AOD not installed on phone -> KEYCODE_WAKEUP fallback")
-            } else {
-                DiagnosticLogBuffer.i(TAG, "OLED AOD enabled on phone: '$cleanStatus'")
-            }
-        } catch (e: Exception) {
-            DiagnosticLogBuffer.w(TAG, "Failed to activate OLED AOD on phone: ${e.message}")
-        }
-    }
-
-    private fun hidePhoneCastAodSync(client: AdbClient?) {
-        if (companionClient.isConnected.value) {
-            companionClient.sendHideCastAod()
-        }
-        if (client != null && client.isConnected) {
-            try {
-                client.shell("timeout 3 am broadcast -a com.foldlink.companion.ACTION_HIDE_AOD -p com.foldlink.companion 2>/dev/null")
-            } catch (_: Exception) {
             }
         }
     }
@@ -2180,6 +2116,14 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     private fun loadSettings(): StreamSettings {
+        if (!settingsPrefs.getBoolean("v533_screen_off_migrated", false)) {
+            settingsPrefs.edit()
+                .putBoolean("screen_off_mirror", true)
+                .putBoolean("screen_off_apps", true)
+                .putBoolean("v533_screen_off_migrated", true)
+                .remove("cast_aod_phone")
+                .commit()
+        }
         val codecName = settingsPrefs.getString("codec", VideoCodecPreference.H264.name)
         val codec = VideoCodecPreference.entries.firstOrNull { it.name == codecName }
             ?: VideoCodecPreference.H264
@@ -2189,15 +2133,14 @@ class FoldLinkController(private val appContext: Context) {
             maxFps = settingsPrefs.getInt("max_fps", 60),
             bitRateMbps = settingsPrefs.getInt("bitrate_mbps", 8),
             audioEnabled = settingsPrefs.getBoolean("audio_enabled", true),
-            turnScreenOffOnMirror = settingsPrefs.getBoolean("screen_off_mirror", false),
-            turnScreenOffOnApps = settingsPrefs.getBoolean("screen_off_apps", false),
+            turnScreenOffOnMirror = settingsPrefs.getBoolean("screen_off_mirror", true),
+            turnScreenOffOnApps = settingsPrefs.getBoolean("screen_off_apps", true),
             stayAwake = settingsPrefs.getBoolean("stay_awake", true),
             autoSyncClipboard = settingsPrefs.getBoolean("auto_clipboard", true),
             hidePhoneSoftKeyboard = settingsPrefs.getBoolean("hide_soft_kb", true),
             maxSimultaneousWindows = settingsPrefs.getInt("max_windows", 3).coerceIn(1, 5),
             excludeSensitiveApps = settingsPrefs.getBoolean("exclude_sensitive", true),
             emulateTouchForMouse = settingsPrefs.getBoolean("emulate_touch_mouse", false),
-            castAodOnPhone = settingsPrefs.getBoolean("cast_aod_phone", true),
             lowLatencyWifiMode = settingsPrefs.getBoolean("low_latency_wifi", true),
             directLanTurbo = settingsPrefs.getBoolean("direct_lan_turbo", true),
             autoConnectKnownDevices = settingsPrefs.getBoolean("auto_connect_known", true),
@@ -2221,14 +2164,13 @@ class FoldLinkController(private val appContext: Context) {
             .putInt("max_windows", s.maxSimultaneousWindows)
             .putBoolean("exclude_sensitive", s.excludeSensitiveApps)
             .putBoolean("emulate_touch_mouse", s.emulateTouchForMouse)
-            .putBoolean("cast_aod_phone", s.castAodOnPhone)
             .putBoolean("low_latency_wifi", s.lowLatencyWifiMode)
             .putBoolean("direct_lan_turbo", s.directLanTurbo)
             .putBoolean("auto_connect_known", s.autoConnectKnownDevices)
             .putBoolean("sync_notifications", s.syncNotifications)
             .putBoolean("sync_notifications_shade", s.syncNotificationsToSystemShade)
             .putString("app_language", s.languageCode)
-            .apply()
+            .commit()
     }
 
     fun checkForUpdates() {
