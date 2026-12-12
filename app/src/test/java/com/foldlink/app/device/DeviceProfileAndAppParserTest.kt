@@ -3,7 +3,6 @@ package com.foldlink.app.device
 import com.foldlink.app.adb.AdbTransportType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,73 +38,63 @@ class DeviceProfileAndAppParserTest {
     )
 
     @Test
-    fun appModesNeverEnableSystemDecorationsWhileDexAlwaysDoes() {
+    fun displayModeContainsOnlyFreeformAppAndNativeMirror() {
+        assertEquals(listOf(DisplayMode.FREEFORM_APP, DisplayMode.NATIVE_MIRROR), DisplayMode.entries)
+
         val fold8 = sampleZFold8()
-        val settings = StreamSettings(desktopPreset = DesktopResolutionPreset.FHD_1080P)
+        val settings = StreamSettings()
 
         assertNull(fold8.resolveVirtualDisplaySpec(DisplayMode.NATIVE_MIRROR, settings))
-
-        val portrait = fold8.resolveVirtualDisplaySpec(DisplayMode.SMARTPHONE_PORTRAIT, settings)!!
-        assertEquals(1248, portrait.width)
-        assertEquals(1968, portrait.height) // 1972 aligned to nearest multiple of 16 -> 1968
-        assertEquals(420, portrait.dpi)
-        assertFalse("Vertical app mode must pass --no-vd-system-decorations", portrait.systemDecorations)
-        assertTrue(portrait.flexDisplay)
-
-        val inner = fold8.resolveVirtualDisplaySpec(DisplayMode.FOLD_INNER_LANDSCAPE, settings)!!
-        assertEquals(2448, inner.width)
-        assertEquals(1856, inner.height) // 1848 aligned to nearest multiple of 16 -> 1856
-        assertEquals(400, inner.dpi)
-        assertFalse("Fold 4:3 app mode must pass --no-vd-system-decorations (F6)", inner.systemDecorations)
-        assertTrue(inner.flexDisplay)
 
         val freeform = fold8.resolveVirtualDisplaySpec(DisplayMode.FREEFORM_APP, settings, 900, 1200)!!
         assertFalse("Freeform app mode must pass --no-vd-system-decorations", freeform.systemDecorations)
         assertTrue(freeform.flexDisplay)
-
-        val dex1080 = fold8.resolveVirtualDisplaySpec(DisplayMode.DESKTOP_DEX, settings)!!
-        assertEquals(1920, dex1080.width)
-        assertEquals(1080, dex1080.height)
-        assertEquals(160, dex1080.dpi)
-        assertTrue("Mode 4 DeX must enable system decorations", dex1080.systemDecorations)
-        assertFalse("Mode 4 DeX keeps flexDisplay=false so One UI 9 DeX taskbar stays attached", dex1080.flexDisplay)
-
-        val dex1200 = fold8.resolveVirtualDisplaySpec(
-            DisplayMode.DESKTOP_DEX,
-            settings.copy(desktopPreset = DesktopResolutionPreset.WUXGA_1200P)
-        )!!
-        assertEquals(1920, dex1200.width)
-        assertEquals(1200, dex1200.height)
-        assertEquals(160, dex1200.dpi)
-
-        val dex1440 = fold8.resolveVirtualDisplaySpec(
-            DisplayMode.DESKTOP_DEX,
-            settings.copy(desktopPreset = DesktopResolutionPreset.QHD_1440P)
-        )!!
-        assertEquals(2560, dex1440.width)
-        assertEquals(1440, dex1440.height)
-        assertEquals(240, dex1440.dpi)
+        assertFalse("tierBadge must not advertise DeX", fold8.tierBadge.contains("DEX", ignoreCase = true))
     }
 
     @Test
-    fun lowLatencyWifiModeScalesResolutionAndDpiProportionally() {
+    fun lowLatencyWifiModeCapsLongDimensionAt1920Vs2560OnUsb() {
+        val fold8Usb = sampleZFold8().copy(transportType = AdbTransportType.USB)
         val fold8Wifi = sampleZFold8().copy(transportType = AdbTransportType.WIFI_TLS)
         val settings = StreamSettings(lowLatencyWifiMode = true)
 
-        val portrait = fold8Wifi.resolveVirtualDisplaySpec(DisplayMode.SMARTPHONE_PORTRAIT, settings)!!
-        assertEquals(832, portrait.width)
-        assertEquals(1312, portrait.height)
-        assertTrue("Scaled DPI should keep identical dp layout (~280dpi)", portrait.dpi in 270..290)
-        assertTrue("Pixel count should drop by >2x on Wi-Fi", (portrait.width * portrait.height) * 2 < (1248 * 1968))
+        val usbSpec = fold8Usb.resolveVirtualDisplaySpec(
+            mode = DisplayMode.FREEFORM_APP,
+            settings = settings,
+            viewportWidthPx = 2560,
+            viewportHeightPx = 1600,
+            hostDensityDpi = 240,
+            hostScreenWidthPx = 2560,
+            hostScreenHeightPx = 1600
+        )!!
+        assertEquals(2560, usbSpec.width)
+        assertEquals(1600, usbSpec.height)
+        assertEquals(240, usbSpec.dpi)
 
-        val inner = fold8Wifi.resolveVirtualDisplaySpec(DisplayMode.FOLD_INNER_LANDSCAPE, settings)!!
-        assertEquals(1600, inner.width)
-        assertEquals(1200, inner.height)
-        assertTrue("Fold 4:3 scaled DPI should be ~260dpi without hostDensityDpi", inner.dpi in 250..270)
+        val wifiSpec = fold8Wifi.resolveVirtualDisplaySpec(
+            mode = DisplayMode.FREEFORM_APP,
+            settings = settings,
+            viewportWidthPx = 2560,
+            viewportHeightPx = 1600,
+            hostDensityDpi = 240,
+            hostScreenWidthPx = 2560,
+            hostScreenHeightPx = 1600
+        )!!
+        assertEquals(1920, wifiSpec.width)
+        assertEquals(1200, wifiSpec.height)
+        assertEquals(180, wifiSpec.dpi)
+        assertTrue(
+            "Pixel count should drop on low-latency Wi-Fi vs USB",
+            (wifiSpec.width * wifiSpec.height) < (usbSpec.width * usbSpec.height)
+        )
+
+        val wifiFallback = fold8Wifi.resolveVirtualDisplaySpec(DisplayMode.FREEFORM_APP, settings)!!
+        assertEquals(1440, wifiFallback.width)
+        assertEquals(900, wifiFallback.height)
     }
 
     @Test
-    fun adaptiveModeMatchesGooglebookFhdAndHidpiWithNativeOneToOneScale() {
+    fun freeformModeMatchesGooglebookFhdAndHidpiWithNativeOneToOneScale() {
         val fold8Wifi = sampleZFold8().copy(transportType = AdbTransportType.WIFI_TLS)
         val settings = StreamSettings(lowLatencyWifiMode = true)
 
@@ -121,6 +110,7 @@ class DeviceProfileAndAppParserTest {
         assertEquals(1040, fhdSpec.height)
         assertEquals(160, fhdSpec.dpi)
         assertFalse(fhdSpec.systemDecorations)
+        assertTrue(fhdSpec.flexDisplay)
 
         // 2. HiDPI QHD Googlebook (2560x1440 viewport @ 240 dpi -> 1707x960 dp):
         // Virtual display caps at 1920x1088 on Wi-Fi and scales DPI to 180 -> 1707x967 dp (exact 1:1!)
@@ -137,30 +127,6 @@ class DeviceProfileAndAppParserTest {
         val vdWidthDp = hidpiSpec.width * 160f / hidpiSpec.dpi
         val hostWidthDp = 2560f * 160f / 240f
         assertTrue("Logical dp width must match native Googlebook within 2%", kotlin.math.abs(vdWidthDp - hostWidthDp) < 25f)
-
-        // 3. Fold 4:3 calibrated to hostDensityDpi prevents oversized 280-400 dpi UI on Googlebook!
-        val foldCalibrated = fold8Wifi.resolveVirtualDisplaySpec(
-            mode = DisplayMode.FOLD_INNER_LANDSCAPE,
-            settings = settings,
-            viewportWidthPx = 1920,
-            viewportHeightPx = 1040,
-            hostDensityDpi = 160
-        )!!
-        assertEquals(1600, foldCalibrated.width)
-        assertEquals(1200, foldCalibrated.height)
-        assertTrue("Fold 4:3 DPI on FHD Googlebook must be calibrated (~184dpi, not giant 280+)", foldCalibrated.dpi in 175..195)
-
-        // 4. Smartphone portrait calibrated to hostDensityDpi preserves mobile width (<= 520dp) without giant text
-        val phoneCalibrated = fold8Wifi.resolveVirtualDisplaySpec(
-            mode = DisplayMode.SMARTPHONE_PORTRAIT,
-            settings = settings,
-            viewportWidthPx = 1920,
-            viewportHeightPx = 1040,
-            hostDensityDpi = 160
-        )!!
-        val phoneWidthDp = phoneCalibrated.width * 160f / phoneCalibrated.dpi
-        assertTrue("Portrait mode must keep smartphone layout (<=530dp), got $phoneWidthDp", phoneWidthDp <= 530f)
-        assertTrue("Portrait DPI should be calibrated <= 280", phoneCalibrated.dpi in 190..280)
     }
 
     @Test
@@ -168,12 +134,9 @@ class DeviceProfileAndAppParserTest {
         val fold8Wifi = sampleZFold8().copy(transportType = AdbTransportType.WIFI_TLS)
         val settings = StreamSettings(lowLatencyWifiMode = true)
 
-        // QHD HiDPI Googlebook (2560x1600 @ 240 dpi): universal DPI MUST be 180 across EVERY mode & size!
-        val vFloat = fold8Wifi.resolveVirtualDisplaySpec(
-            DisplayMode.SMARTPHONE_PORTRAIT, settings, 705, 1110, 240, 2560, 1600
-        )!!
-        val foldPreset = fold8Wifi.resolveVirtualDisplaySpec(
-            DisplayMode.FOLD_INNER_LANDSCAPE, settings, 2560, 1500, 240, 2560, 1600
+        // QHD HiDPI Googlebook (2560x1600 @ 240 dpi): universal DPI MUST be 180 across EVERY window size!
+        val portraitSized = fold8Wifi.resolveVirtualDisplaySpec(
+            DisplayMode.FREEFORM_APP, settings, 705, 1110, 240, 2560, 1600
         )!!
         val freeHalf = fold8Wifi.resolveVirtualDisplaySpec(
             DisplayMode.FREEFORM_APP, settings, 1280, 1500, 240, 2560, 1600
@@ -183,56 +146,28 @@ class DeviceProfileAndAppParserTest {
         )!!
 
         // 100% IDENTICAL DPI -> ZERO session restarts, ZERO app reloads!
-        assertEquals(180, vFloat.dpi)
-        assertEquals(vFloat.dpi, foldPreset.dpi)
-        assertEquals(vFloat.dpi, freeHalf.dpi)
-        assertEquals(vFloat.dpi, freeMax.dpi)
+        assertEquals(180, portraitSized.dpi)
+        assertEquals(portraitSized.dpi, freeHalf.dpi)
+        assertEquals(portraitSized.dpi, freeMax.dpi)
 
-        // Floating vertical stays in smartphone dp width (<500dp) and maximized hits 1:1 native 1707dp!
-        val floatWidthDp = vFloat.width * 160f / vFloat.dpi
+        // Portrait-sized window stays in smartphone dp width (<500dp) and maximized hits 1:1 native 1707dp!
+        val floatWidthDp = portraitSized.width * 160f / portraitSized.dpi
         assertTrue("Floating phone width must stay < 500dp, got $floatWidthDp", floatWidthDp in 420f..500f)
         val maxWidthDp = freeMax.width * 160f / freeMax.dpi
         assertTrue("Maximized width must match native 1707dp within 2%, got $maxWidthDp", kotlin.math.abs(maxWidthDp - 1706.7f) < 25f)
 
         // FHD Googlebook (1920x1080 @ 160 dpi): universal DPI MUST be 160 everywhere (pixel-for-pixel 1:1!)
         val fhdVert = fold8Wifi.resolveVirtualDisplaySpec(
-            DisplayMode.SMARTPHONE_PORTRAIT, settings, 470, 740, 160, 1920, 1080
+            DisplayMode.FREEFORM_APP, settings, 470, 740, 160, 1920, 1080
         )!!
         val fhdMax = fold8Wifi.resolveVirtualDisplaySpec(
             DisplayMode.FREEFORM_APP, settings, 1920, 1040, 160, 1920, 1080
         )!!
         assertEquals(160, fhdVert.dpi)
         assertEquals(160, fhdMax.dpi)
+        assertTrue(fhdVert.width >= 320)
         assertEquals(1920, fhdMax.width)
         assertEquals(1040, fhdMax.height)
-    }
-
-    @Test
-    fun dexAutoWindowPreservesFullDesktopTaskbarThreshold() {
-        val fold8Wifi = sampleZFold8().copy(transportType = AdbTransportType.WIFI_TLS)
-        val settings = StreamSettings(
-            desktopPreset = DesktopResolutionPreset.AUTO_WINDOW,
-            lowLatencyWifiMode = true
-        )
-
-        // Unmaximized 1280x720 (16:9) DeX window snaps to standard 1920x1080/160!
-        val dexUnmax = fold8Wifi.resolveVirtualDisplaySpec(
-            DisplayMode.DESKTOP_DEX, settings, 1280, 720, 240, 2560, 1600
-        )!!
-        assertEquals(1920, dexUnmax.width)
-        assertEquals(1080, dexUnmax.height)
-        assertEquals(160, dexUnmax.dpi)
-        assertTrue(dexUnmax.systemDecorations)
-        assertFalse(dexUnmax.flexDisplay)
-
-        // Maximized 16:10 Googlebook snaps to standard WUXGA 1920x1200/160 (full DeX taskbar + wallpaper!)
-        val dexMax = fold8Wifi.resolveVirtualDisplaySpec(
-            DisplayMode.DESKTOP_DEX, settings, 2560, 1520, 240, 2560, 1600
-        )!!
-        assertEquals(1920, dexMax.width)
-        assertEquals(1200, dexMax.height)
-        assertEquals(160, dexMax.dpi)
-        assertFalse(dexMax.flexDisplay)
     }
 
     @Test

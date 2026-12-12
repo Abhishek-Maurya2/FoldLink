@@ -17,27 +17,6 @@ enum class DisplayMode(
     val subtitle: String,
     val usesVirtualDisplay: Boolean
 ) {
-    NATIVE_MIRROR(
-        id = "mirror",
-        title = "Duplicar pantalla",
-        shortTitle = "Duplicar",
-        subtitle = "Refleja la pantalla física activa (cambia sola al plegar o desplegar)",
-        usesVirtualDisplay = false
-    ),
-    SMARTPHONE_PORTRAIT(
-        id = "smartphone",
-        title = "Vertical smartphone",
-        shortTitle = "Vertical",
-        subtitle = "Pantalla exterior tipo teléfono sin escritorio DeX",
-        usesVirtualDisplay = true
-    ),
-    FOLD_INNER_LANDSCAPE(
-        id = "fold_inner",
-        title = "Apaisado Fold 4:3",
-        shortTitle = "Fold 4:3",
-        subtitle = "Pantalla grande interna estilo tablet/Fold sin escritorio DeX",
-        usesVirtualDisplay = true
-    ),
     FREEFORM_APP(
         id = "freeform",
         title = "Adaptar a ventana",
@@ -45,29 +24,18 @@ enum class DisplayMode(
         subtitle = "Rellena toda la ventana sin barras negras con escala nativa del Googlebook",
         usesVirtualDisplay = true
     ),
-    DESKTOP_DEX(
-        id = "desktop_dex",
-        title = "Samsung DeX",
-        shortTitle = "DeX",
-        subtitle = "Escritorio completo con barra de tareas y ventanas libres",
-        usesVirtualDisplay = true
+    NATIVE_MIRROR(
+        id = "mirror",
+        title = "Duplicar pantalla",
+        shortTitle = "Duplicar",
+        subtitle = "Refleja la pantalla física activa (cambia sola al plegar o desplegar)",
+        usesVirtualDisplay = false
     )
 }
 
 enum class VideoCodecPreference(val scrcpyName: String, val label: String) {
     H264("h264", "H.264 (Máxima compatibilidad)"),
     H265("h265", "H.265 / HEVC (Mejor calidad/Wi-Fi)")
-}
-
-/**
- * Mode 4 Samsung DeX resolution profiles (exact requirements: 1920x1080/160,
- * 1920x1200/160, 2560x1440/240, and fit-to-Googlebook).
- */
-enum class DesktopResolutionPreset(val label: String, val width: Int, val height: Int, val dpi: Int) {
-    AUTO_WINDOW("Ajustar a Googlebook", 1920, 1080, 160),
-    FHD_1080P("1920×1080 (160 dpi)", 1920, 1080, 160),
-    WUXGA_1200P("1920×1200 (160 dpi)", 1920, 1200, 160),
-    QHD_1440P("2560×1440 (240 dpi)", 2560, 1440, 240)
 }
 
 data class StreamSettings(
@@ -78,7 +46,6 @@ data class StreamSettings(
     val turnScreenOffOnMirror: Boolean = false,
     val turnScreenOffOnApps: Boolean = false,
     val stayAwake: Boolean = true,
-    val desktopPreset: DesktopResolutionPreset = DesktopResolutionPreset.FHD_1080P,
     val autoSyncClipboard: Boolean = true,
     val hidePhoneSoftKeyboard: Boolean = true,
     val maxSimultaneousWindows: Int = 3,
@@ -143,10 +110,8 @@ data class DeviceProfile(
 
     val tierBadge: String
         get() = when {
-            isZFold8 -> "Z FOLD 8 • ONE UI ${oneUiVersion ?: "9"} • DEX"
-            isSamsung && supportsDex && isFoldable -> "GALAXY FOLD • DEX"
-            isSamsung && supportsDex -> "SAMSUNG DEX"
-            isFoldable -> "ANDROID PLEGABLE"
+            isZFold8 -> "Z FOLD 8 • ONE UI ${oneUiVersion ?: "9"}"
+            isSamsung && oneUiVersion != null -> "ONE UI $oneUiVersion"
             else -> "ANDROID $androidRelease"
         }
 
@@ -155,13 +120,9 @@ data class DeviceProfile(
 
     /**
      * Resolves virtual display parameters per mode:
-     * - Mode 1 & 2 individual app modes ALWAYS set systemDecorations = false
-     *   (--no-vd-system-decorations) so Samsung DeX never appears inside app windows (F6).
-     * - When `hostDensityDpi > 0` (real Googlebook OS DisplayMetrics), calibrates DPI so apps
-     *   render at true native laptop proportions instead of oversized phone/tablet scaling.
-     * - FREEFORM_APP ("Adaptar") matches exact Googlebook viewport aspect ratio (ZERO black bars!)
-     *   and exact 1:1 physical Googlebook DPI (`hostDensityDpi * (targetW / viewportW)`).
-     * - Mode 4 (DESKTOP_DEX) is the ONLY mode with systemDecorations = true.
+     * - FREEFORM_APP sets systemDecorations = false (--no-vd-system-decorations) and flexDisplay = true,
+     *   matching the exact Googlebook viewport aspect ratio (ZERO black bars) and resize-invariant DPI.
+     * - NATIVE_MIRROR mirrors the active physical display directly (`null`).
      */
     fun resolveVirtualDisplaySpec(
         mode: DisplayMode,
@@ -189,99 +150,6 @@ data class DeviceProfile(
 
         return when (mode) {
             DisplayMode.NATIVE_MIRROR -> null
-
-            DisplayMode.SMARTPHONE_PORTRAIT -> {
-                val phoneRatio = minOf(foldedWidth, foldedHeight).toFloat() /
-                    maxOf(foldedWidth, foldedHeight).toFloat().coerceAtLeast(1f)
-                if (universalDpi != null && viewportWidthPx >= 240 && viewportHeightPx >= 240) {
-                    // Resize-invariant Googlebook DPI! Same DPI as Fold 4:3 and Adaptar so dragging or
-                    // maximizing resizes LIVE via VirtualDisplay.resize() with ZERO session restart!
-                    val targetH = align16((viewportHeightPx * universalScale).toInt().coerceIn(480, maxLong))
-                    val maxPhoneWidthPx = align16(((480f * universalDpi) / 160f).toInt().coerceAtLeast(368))
-                    val viewportRatio = viewportWidthPx.toFloat() / viewportHeightPx.toFloat()
-                    val rawW = if (viewportRatio <= 0.78f) {
-                        (viewportWidthPx * universalScale).toInt()
-                    } else {
-                        (targetH * phoneRatio).toInt()
-                    }
-                    val targetW = align16(rawW.coerceIn(320, minOf(maxPhoneWidthPx, maxLong)))
-                    VirtualDisplaySpec(
-                        width = targetW,
-                        height = targetH,
-                        dpi = universalDpi,
-                        systemDecorations = false,
-                        flexDisplay = true
-                    )
-                } else {
-                    val baseW = minOf(foldedWidth, foldedHeight).coerceIn(720, 1440)
-                    val baseH = maxOf(foldedWidth, foldedHeight).coerceIn(1280, 2400)
-                    val baseDpi = foldedDensity.coerceIn(320, 480)
-                    val scale = if (useLowLatencyScale && baseH > 1344) 1312f / baseH.toFloat() else 1f
-                    val w = align16((baseW * scale).toInt().coerceIn(576, 1440))
-                    val h = align16((baseH * scale).toInt().coerceIn(960, 2400))
-                    val defaultDpi = (baseDpi * scale).toInt().coerceIn(220, 480)
-                    val dpi = if (validHostDpi != null && viewportHeightPx >= 320) {
-                        val hostScaled = (validHostDpi * (h.toFloat() / viewportHeightPx.toFloat())).toInt()
-                        val minPhoneDpi = ((w * 160f) / 520f).toInt()
-                        hostScaled.coerceIn(minPhoneDpi.coerceAtLeast(180), defaultDpi)
-                    } else {
-                        defaultDpi
-                    }
-                    VirtualDisplaySpec(
-                        width = w,
-                        height = h,
-                        dpi = dpi,
-                        systemDecorations = false,
-                        flexDisplay = true
-                    )
-                }
-            }
-
-            DisplayMode.FOLD_INNER_LANDSCAPE -> {
-                val foldRatio = maxOf(unfoldedWidth, unfoldedHeight).toFloat() /
-                    minOf(unfoldedWidth, unfoldedHeight).toFloat().coerceAtLeast(1f)
-                if (universalDpi != null && viewportWidthPx >= 240 && viewportHeightPx >= 240) {
-                    val maxW = (viewportWidthPx * universalScale).toInt().coerceIn(480, maxLong)
-                    val maxH = (viewportHeightPx * universalScale).toInt().coerceIn(480, maxLong)
-                    val fitW: Int
-                    val fitH: Int
-                    if (maxW.toFloat() / maxH.toFloat() >= foldRatio) {
-                        fitH = align16(maxH)
-                        fitW = align16((fitH * foldRatio).toInt().coerceIn(480, maxLong))
-                    } else {
-                        fitW = align16(maxW)
-                        fitH = align16((fitW / foldRatio).toInt().coerceIn(480, maxLong))
-                    }
-                    VirtualDisplaySpec(
-                        width = fitW,
-                        height = fitH,
-                        dpi = universalDpi,
-                        systemDecorations = false,
-                        flexDisplay = true
-                    )
-                } else {
-                    val baseW = maxOf(unfoldedWidth, unfoldedHeight).coerceIn(1280, 2560)
-                    val baseH = minOf(unfoldedWidth, unfoldedHeight).coerceIn(960, 2160)
-                    val baseDpi = unfoldedDensity.coerceIn(280, 440)
-                    val scale = if (useLowLatencyScale && baseW > 1664) 1600f / baseW.toFloat() else 1f
-                    val w = align16((baseW * scale).toInt().coerceIn(1024, 2560))
-                    val h = align16((baseH * scale).toInt().coerceIn(768, 2160))
-                    val defaultDpi = (baseDpi * scale).toInt().coerceIn(200, 440)
-                    val dpi = if (validHostDpi != null && viewportHeightPx >= 320) {
-                        val hostScaled = (validHostDpi * (h.toFloat() / viewportHeightPx.toFloat())).toInt()
-                        hostScaled.coerceIn(150, 230)
-                    } else {
-                        defaultDpi
-                    }
-                    VirtualDisplaySpec(
-                        width = w,
-                        height = h,
-                        dpi = dpi,
-                        systemDecorations = false,
-                        flexDisplay = true
-                    )
-                }
-            }
 
             DisplayMode.FREEFORM_APP -> {
                 if (universalDpi != null && viewportWidthPx >= 240 && viewportHeightPx >= 240) {
@@ -318,31 +186,6 @@ data class DeviceProfile(
                         flexDisplay = true
                     )
                 }
-            }
-
-            DisplayMode.DESKTOP_DEX -> {
-                val preset = settings.desktopPreset
-                val (w, h, dpi) = if (preset == DesktopResolutionPreset.AUTO_WINDOW &&
-                    viewportWidthPx >= 640 && viewportHeightPx >= 480
-                ) {
-                    // Snap to standard Samsung DeX external-monitor resolutions so One UI 9
-                    // always attaches wallpaper, taskbar, clock, Wi-Fi, and Apps menu cleanly.
-                    val ratio = viewportWidthPx.toFloat() / viewportHeightPx.toFloat()
-                    if (useLowLatencyScale) {
-                        if (ratio >= 1.72f) Triple(1920, 1080, 160) else Triple(1920, 1200, 160)
-                    } else {
-                        if (ratio >= 1.72f) Triple(2560, 1440, 240) else Triple(2560, 1600, 240)
-                    }
-                } else {
-                    Triple(preset.width, preset.height, preset.dpi)
-                }
-                VirtualDisplaySpec(
-                    width = w,
-                    height = h,
-                    dpi = dpi,
-                    systemDecorations = true,
-                    flexDisplay = false
-                )
             }
         }
     }

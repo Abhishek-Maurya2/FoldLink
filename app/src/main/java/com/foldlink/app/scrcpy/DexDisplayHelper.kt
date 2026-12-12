@@ -1,15 +1,13 @@
 package com.foldlink.app.scrcpy
 
 /**
- * Pure parsers and helpers for Samsung One UI / Android 14–17 DeX Virtual Display
- * discovery and per-display freeform windowing verification.
+ * Pure parsers and helpers for scrcpy Virtual Display discovery.
  */
 object DexDisplayHelper {
 
     private val NEW_DISPLAY_LOG_REGEX = Regex("New display:.*\\(id=(\\d+)\\)")
     private val GET_DISPLAYS_ID_REGEX = Regex("(?:Display id\\s+|displayId\\s+|mDisplayId=)(\\d+)")
     private val SIZE_REGEX = Regex("(?:real|app|logical)\\s+(\\d+)\\s*x\\s*(\\d+)|(\\d+)\\s*x\\s*(\\d+)")
-    private val WINDOWING_MODE_REGEX = Regex("windowing mode\\s*=\\s*([a-zA-Z0-9_-]+)", RegexOption.IGNORE_CASE)
 
     /**
      * Parses scrcpy-server stdout line:
@@ -106,18 +104,5 @@ object DexDisplayHelper {
             )
             .firstOrNull()
             ?.id
-    }
-
-    /**
-     * Parses `cmd window get-display-windowing-mode -d <id>` output:
-     * `display windowing mode=freeform for displayId=7` -> `"freeform"`
-     */
-    fun parseWindowingModeOutput(output: String): String? {
-        return WINDOWING_MODE_REGEX.find(output)?.groupValues?.get(1)?.lowercase()
-    }
-
-    fun isFreeformVerified(output: String): Boolean {
-        val mode = parseWindowingModeOutput(output)
-        return mode == "freeform" || mode == "5"
     }
 }

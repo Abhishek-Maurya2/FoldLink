@@ -4,7 +4,6 @@ import android.view.MotionEvent
 import com.foldlink.app.device.DisplayMode
 import com.foldlink.app.scrcpy.ScrcpyProtocol
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,7 +13,7 @@ class DesktopInputMapperTest {
     private data class ScrollCall(val x: Int, val y: Int, val h: Float, val v: Float)
 
     private class FakeInputSink(
-        override val displayMode: DisplayMode = DisplayMode.SMARTPHONE_PORTRAIT,
+        override val displayMode: DisplayMode = DisplayMode.FREEFORM_APP,
         override val videoWidth: Int = 832,
         override val videoHeight: Int = 1312
     ) : RemoteInputSink {
@@ -46,7 +45,6 @@ class DesktopInputMapperTest {
             sessionProvider = { sink },
             onPasteRequested = {},
             onCopyRequested = {},
-            onSwitchModeShortcut = {},
             onTogglePhoneScreenShortcut = {},
             clockMs = nowProvider,
             postDelayed = { delayMs, runnable ->
@@ -74,7 +72,7 @@ class DesktopInputMapperTest {
     }
 
     @Test
-    fun computesExactAspectFitWithoutClippingForLandscapeDexInTallWindow() {
+    fun computesExactAspectFitWithoutClippingForLandscapeMirrorInTallWindow() {
         val (fitW, fitH) = DesktopInputMapper.computeAspectFitSize(600, 900, 1920, 1080)
         assertEquals(600, fitW)
         assertTrue("Expected fitH preserving 16:9 ratio, got $fitH", fitH in 335..340)
@@ -196,7 +194,7 @@ class DesktopInputMapperTest {
 
     @Test
     fun horizontalTwoFingerSwipeInPhoneAppDrivesCarouselPastTouchSlopWithoutClicking() {
-        val sink = FakeInputSink(displayMode = DisplayMode.SMARTPHONE_PORTRAIT, videoWidth = 832, videoHeight = 1312)
+        val sink = FakeInputSink(displayMode = DisplayMode.FREEFORM_APP, videoWidth = 832, videoHeight = 1312)
         var now = 6000L
         val mapper = createMapper(sink, { now })
 
@@ -222,7 +220,7 @@ class DesktopInputMapperTest {
 
     @Test
     fun shortHorizontalTwoFingerJitterNeverSendsTouchDown() {
-        val sink = FakeInputSink(displayMode = DisplayMode.SMARTPHONE_PORTRAIT, videoWidth = 832, videoHeight = 1312)
+        val sink = FakeInputSink(displayMode = DisplayMode.FREEFORM_APP, videoWidth = 832, videoHeight = 1312)
         var now = 7000L
         val mapper = createMapper(sink, { now })
 
@@ -237,25 +235,29 @@ class DesktopInputMapperTest {
     }
 
     @Test
-    fun horizontalTwoFingerSwipeInDexModeUsesPureAxisHScroll() {
-        val sink = FakeInputSink(displayMode = DisplayMode.DESKTOP_DEX, videoWidth = 1920, videoHeight = 1080)
+    fun horizontalTwoFingerSwipeInNativeMirrorModeAlsoDrivesCarouselDragWithoutClick() {
+        val sink = FakeInputSink(displayMode = DisplayMode.NATIVE_MIRROR, videoWidth = 1080, videoHeight = 2340)
         var now = 8000L
         val mapper = createMapper(sink, { now })
 
-        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_DOWN, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 600f, 400f, 1280, 720, 1920, 1080)
+        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_DOWN, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 400f, 500f, 500, 1000, 1080, 2340)
         now += 16
-        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_MOVE, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 540f, 400f, 1280, 720, 1920, 1080)
+        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_MOVE, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 360f, 500f, 500, 1000, 1080, 2340)
         now += 16
-        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_UP, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 540f, 400f, 1280, 720, 1920, 1080)
+        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_MOVE, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 300f, 500f, 500, 1000, 1080, 2340)
+        now += 16
+        mapper.handleTouchpadAction(sink, MotionEvent.ACTION_UP, DesktopInputMapper.CLASSIFICATION_TWO_FINGER_SWIPE, 0, 300f, 500f, 500, 1000, 1080, 2340)
 
-        assertTrue("DeX horizontal scroll should not synthesize touch drag", sink.touches.isEmpty())
-        assertEquals(1, sink.scrolls.size)
-        assertTrue("Swiping left (dx < 0) sends positive AXIS_HSCROLL (scroll right)", sink.scrolls[0].h > 0f)
+        assertTrue("Native mirror horizontal swipe also uses slop-armed finger drag", sink.scrolls.isEmpty())
+        assertTrue("Expected DOWN + >=2 MOVEs + UP", sink.touches.size >= 4)
+        assertEquals(MotionEvent.ACTION_DOWN, sink.touches.first().action)
+        assertEquals(MotionEvent.ACTION_UP, sink.touches.last().action)
+        assertTrue((sink.touches.first().x - sink.touches.last().x) >= 36)
     }
 
     @Test
     fun horizontalActionScrollWheelInPhoneAppDrivesContinuousCarouselDragAndAutoReleases() {
-        val sink = FakeInputSink(displayMode = DisplayMode.SMARTPHONE_PORTRAIT, videoWidth = 832, videoHeight = 1312)
+        val sink = FakeInputSink(displayMode = DisplayMode.FREEFORM_APP, videoWidth = 832, videoHeight = 1312)
         var now = 9000L
         val timers = mutableListOf<Pair<Long, Runnable>>()
         val mapper = createMapper(sink, { now }, timers)
@@ -276,19 +278,20 @@ class DesktopInputMapperTest {
     }
 
     @Test
-    fun dexModeForwardsMouseHoverMoveAndPhoneAppModeIgnoresIt() {
-        val dexSink = FakeInputSink(displayMode = DisplayMode.DESKTOP_DEX, videoWidth = 1920, videoHeight = 1200)
-        val dexMapper = createMapper(dexSink, { 1000L })
-        assertTrue(dexMapper.handleHoverMoveAtLocalCoords(640f, 360f, 1280, 720))
-        assertEquals(1, dexSink.touches.size)
-        assertEquals(MotionEvent.ACTION_HOVER_MOVE, dexSink.touches[0].action)
-        assertEquals(ScrcpyProtocol.POINTER_ID_MOUSE, dexSink.touches[0].pointerId)
-        assertEquals(960, dexSink.touches[0].x)
-        assertEquals(600, dexSink.touches[0].y)
+    fun primaryMouseClickInFreeformAndNativeMirrorEmitsCleanDownAndUp() {
+        listOf(DisplayMode.FREEFORM_APP, DisplayMode.NATIVE_MIRROR).forEach { mode ->
+            val sink = FakeInputSink(displayMode = mode, videoWidth = 832, videoHeight = 1312)
+            var now = 10_000L
+            val mapper = createMapper(sink, { now })
 
-        val phoneSink = FakeInputSink(displayMode = DisplayMode.SMARTPHONE_PORTRAIT, videoWidth = 832, videoHeight = 1312)
-        val phoneMapper = createMapper(phoneSink, { 1000L })
-        assertFalse(phoneMapper.handleHoverMoveAtLocalCoords(300f, 500f, 600, 1000))
-        assertTrue(phoneSink.touches.isEmpty())
+            mapper.handleTouchpadAction(sink, MotionEvent.ACTION_DOWN, 0, MotionEvent.BUTTON_PRIMARY, 300f, 500f, 600, 1000, 832, 1312)
+            now += 35
+            mapper.handleTouchpadAction(sink, MotionEvent.ACTION_UP, 0, 0, 300f, 500f, 600, 1000, 832, 1312)
+
+            assertEquals("Expected DOWN + UP for $mode", 2, sink.touches.size)
+            assertEquals(MotionEvent.ACTION_DOWN, sink.touches[0].action)
+            assertEquals(MotionEvent.ACTION_UP, sink.touches[1].action)
+            assertEquals(ScrcpyProtocol.POINTER_ID_MOUSE, sink.touches[0].pointerId)
+        }
     }
 }

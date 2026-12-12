@@ -56,7 +56,6 @@ class DesktopInputMapper(
     private val sessionProvider: () -> RemoteInputSink?,
     private val onPasteRequested: () -> Unit,
     private val onCopyRequested: (isCut: Boolean) -> Unit,
-    private val onSwitchModeShortcut: (DisplayMode) -> Unit,
     private val onTogglePhoneScreenShortcut: () -> Unit,
     private val emulateTouchProvider: () -> Boolean = { false },
     private val clockMs: () -> Long = { SystemClock.uptimeMillis() },
@@ -77,13 +76,11 @@ class DesktopInputMapper(
     private enum class SwipeAxisLock {
         UNDECIDED,
         VERTICAL_SCROLL,
-        HORIZONTAL_TOUCH_SWIPE,
-        HORIZONTAL_WHEEL_SCROLL
+        HORIZONTAL_TOUCH_SWIPE
     }
 
     private var suppressNextPrimaryUp = false
     private var primaryPointerDown = false
-    private var secondaryPointerDown = false
     private var lastPrimaryUseTouchEmulation = false
     private var pendingDeadAccent = 0
 
@@ -124,7 +121,6 @@ class DesktopInputMapper(
         horizontalWheelReleaseCancel = null
         suppressNextPrimaryUp = false
         primaryPointerDown = false
-        secondaryPointerDown = false
         twoFingerSwipeActive = false
         swipeAxisLock = SwipeAxisLock.UNDECIDED
         horizontalTouchArmed = false
@@ -141,7 +137,7 @@ class DesktopInputMapper(
      * needs continued MOVE/UP/CANCEL delivery even if synthetic coordinates drift outside view bounds.
      */
     fun hasActiveGesture(): Boolean =
-        primaryPointerDown || secondaryPointerDown || twoFingerSwipeActive || horizontalTouchArmed || unpressedTouchPending || deferredDown != null
+        primaryPointerDown || twoFingerSwipeActive || horizontalTouchArmed || unpressedTouchPending || deferredDown != null
 
     fun handleTouchEvent(event: MotionEvent, viewWidth: Int, viewHeight: Int): Boolean {
         return handleTouchEventAtLocalCoords(event, event.x, event.y, viewWidth, viewHeight)
@@ -339,11 +335,7 @@ class DesktopInputMapper(
                         return true
                     }
                     swipeAxisLock = if (absX > absY * 1.15f) {
-                        if (session.displayMode == DisplayMode.DESKTOP_DEX) {
-                            SwipeAxisLock.HORIZONTAL_WHEEL_SCROLL
-                        } else {
-                            SwipeAxisLock.HORIZONTAL_TOUCH_SWIPE
-                        }
+                        SwipeAxisLock.HORIZONTAL_TOUCH_SWIPE
                     } else {
                         SwipeAxisLock.VERTICAL_SCROLL
                     }
@@ -355,14 +347,6 @@ class DesktopInputMapper(
                         if (vScroll != 0f) {
                             val (vx, vy) = mapPointToVideo(swipeAnchorX, swipeAnchorY, viewWidth, viewHeight, vidW, vidH)
                             session.sendScroll(x = vx, y = vy, hScroll = 0f, vScroll = vScroll, buttons = 0)
-                        }
-                    }
-
-                    SwipeAxisLock.HORIZONTAL_WHEEL_SCROLL -> {
-                        val (hScroll, _) = convertSwipeDeltaToScroll(effDx, 0f, 0f, 0f, viewHeight)
-                        if (hScroll != 0f) {
-                            val (vx, vy) = mapPointToVideo(swipeAnchorX, swipeAnchorY, viewWidth, viewHeight, vidW, vidH)
-                            session.sendScroll(x = vx, y = vy, hScroll = hScroll, vScroll = 0f, buttons = 0)
                         }
                     }
 
@@ -553,8 +537,7 @@ class DesktopInputMapper(
         vidH: Int
     ): Boolean {
         val now = clockMs()
-        val isDexMode = session.displayMode == DisplayMode.DESKTOP_DEX
-        val useTouchEmulation = emulateTouchProvider() && !isDexMode
+        val useTouchEmulation = emulateTouchProvider()
 
         // If an unclassified 2-finger swipe is already active, route all remaining MOVE/UP to pure scroll!
         if (twoFingerSwipeActive) {
@@ -621,25 +604,9 @@ class DesktopInputMapper(
             MotionEvent.ACTION_DOWN -> {
                 if ((buttonState and MotionEvent.BUTTON_SECONDARY) != 0) {
                     cancelDeferredDown()
-                    if (isDexMode) {
-                        secondaryPointerDown = true
-                        primaryPointerDown = false
-                        suppressNextPrimaryUp = false
-                        val (vx, vy) = mapPointToVideo(localX, localY, viewWidth, viewHeight, vidW, vidH)
-                        session.sendTouch(
-                            action = MotionEvent.ACTION_DOWN,
-                            pointerId = ScrcpyProtocol.POINTER_ID_MOUSE,
-                            x = vx,
-                            y = vy,
-                            pressure = 1f,
-                            actionButton = MotionEvent.BUTTON_SECONDARY,
-                            buttons = MotionEvent.BUTTON_SECONDARY
-                        )
-                    } else {
-                        suppressNextPrimaryUp = true
-                        primaryPointerDown = false
-                        session.sendBackOrWake()
-                    }
+                    suppressNextPrimaryUp = true
+                    primaryPointerDown = false
+                    session.sendBackOrWake()
                     return true
                 }
                 if ((buttonState and MotionEvent.BUTTON_TERTIARY) != 0) {
@@ -654,7 +621,6 @@ class DesktopInputMapper(
                 if (buttonState == 0) {
                     cancelDeferredDown()
                     suppressNextPrimaryUp = false
-                    secondaryPointerDown = false
                     if ((now - lastScrollTimeMs) < POST_SCROLL_UNPRESSED_LOCK_MS) {
                         // Immediately treat as continuation of 2-finger scroll (zero clicks!)
                         return handleTwoFingerSwipeEvent(
@@ -670,7 +636,6 @@ class DesktopInputMapper(
                 }
 
                 suppressNextPrimaryUp = false
-                secondaryPointerDown = false
                 if (primaryPointerDown) {
                     primaryPointerDown = false
                     abortSentPrimaryTouch(session, localX, localY, viewWidth, viewHeight, vidW, vidH)
@@ -765,20 +730,6 @@ class DesktopInputMapper(
             }
 
             MotionEvent.ACTION_UP -> {
-                if (secondaryPointerDown) {
-                    secondaryPointerDown = false
-                    val (vx, vy) = mapPointToVideo(localX, localY, viewWidth, viewHeight, vidW, vidH)
-                    session.sendTouch(
-                        action = MotionEvent.ACTION_UP,
-                        pointerId = ScrcpyProtocol.POINTER_ID_MOUSE,
-                        x = vx,
-                        y = vy,
-                        pressure = 0f,
-                        actionButton = MotionEvent.BUTTON_SECONDARY,
-                        buttons = 0
-                    )
-                    return true
-                }
                 if (suppressNextPrimaryUp) {
                     suppressNextPrimaryUp = false
                     return true
@@ -814,12 +765,6 @@ class DesktopInputMapper(
             // Layer 5: True ACTION_CANCEL abort — NEVER turn an OS-canceled touch into a completed click!
             MotionEvent.ACTION_CANCEL -> {
                 cancelDeferredDown()
-                if (secondaryPointerDown) {
-                    secondaryPointerDown = false
-                    val (vx, vy) = mapPointToVideo(localX, localY, viewWidth, viewHeight, vidW, vidH)
-                    sendCleanTouchCancel(session, ScrcpyProtocol.POINTER_ID_MOUSE, vx, vy)
-                    return true
-                }
                 if (suppressNextPrimaryUp) {
                     suppressNextPrimaryUp = false
                     return true
@@ -986,36 +931,7 @@ class DesktopInputMapper(
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
             return handleScrollEvent(event, localX, localY, viewWidth, viewHeight)
         }
-        if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
-            return handleHoverMoveAtLocalCoords(localX, localY, viewWidth, viewHeight)
-        }
         return false
-    }
-
-    internal fun handleHoverMoveAtLocalCoords(
-        localX: Float,
-        localY: Float,
-        viewWidth: Int,
-        viewHeight: Int
-    ): Boolean {
-        val session = sessionProvider() ?: return false
-        if (session.displayMode != DisplayMode.DESKTOP_DEX) return false
-        if (primaryPointerDown || secondaryPointerDown || twoFingerSwipeActive) return false
-        if (viewWidth <= 0 || viewHeight <= 0) return false
-        val vidW = session.videoWidth
-        val vidH = session.videoHeight
-        if (vidW <= 0 || vidH <= 0) return false
-        val (vx, vy) = mapPointToVideo(localX, localY, viewWidth, viewHeight, vidW, vidH)
-        session.sendTouch(
-            action = MotionEvent.ACTION_HOVER_MOVE,
-            pointerId = ScrcpyProtocol.POINTER_ID_MOUSE,
-            x = vx,
-            y = vy,
-            pressure = 0f,
-            actionButton = 0,
-            buttons = 0
-        )
-        return true
     }
 
     /**
@@ -1058,10 +974,10 @@ class DesktopInputMapper(
         lastScrollTimeMs = clockMs()
         abortAnyActiveOrPendingTouch(session, localX, localY, viewWidth, viewHeight, vidW, vidH)
 
-        // In phone app modes (Amazon, Instagram, Play Store), horizontal carousels & ViewPager2
+        // In phone app & mirror modes (Amazon, Instagram, Play Store), horizontal carousels & ViewPager2
         // ignore mouse AXIS_HSCROLL. Drive them with our continuous, click-proof horizontal finger!
         val isDominantHorizontal = abs(rawH) > abs(rawV) * 1.15f
-        if (isDominantHorizontal && session.displayMode != DisplayMode.DESKTOP_DEX) {
+        if (isDominantHorizontal) {
             // In Android MotionEvent, positive AXIS_HSCROLL scrolls right -> finger drags LEFT (dx < 0)
             val stepDxVideo = -scaleScrollDelta(rawH) * HORIZONTAL_WHEEL_VIDEO_PX_PER_UNIT
             horizontalWheelReleaseCancel?.invoke()
@@ -1163,26 +1079,6 @@ class DesktopInputMapper(
 
                     KeyEvent.KEYCODE_O -> {
                         onTogglePhoneScreenShortcut()
-                        return true
-                    }
-
-                    KeyEvent.KEYCODE_1 -> {
-                        onSwitchModeShortcut(DisplayMode.SMARTPHONE_PORTRAIT)
-                        return true
-                    }
-
-                    KeyEvent.KEYCODE_2 -> {
-                        onSwitchModeShortcut(DisplayMode.FOLD_INNER_LANDSCAPE)
-                        return true
-                    }
-
-                    KeyEvent.KEYCODE_3 -> {
-                        onSwitchModeShortcut(DisplayMode.FREEFORM_APP)
-                        return true
-                    }
-
-                    KeyEvent.KEYCODE_4 -> {
-                        onSwitchModeShortcut(DisplayMode.DESKTOP_DEX)
                         return true
                     }
                 }

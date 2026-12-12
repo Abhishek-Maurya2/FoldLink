@@ -84,21 +84,6 @@ class DeviceAppRepository(private val context: Context) {
         return next
     }
 
-    fun loadPreferredFormat(
-        packageName: String,
-        defaultMode: DisplayMode = DisplayMode.SMARTPHONE_PORTRAIT
-    ): DisplayMode {
-        val saved = prefs.getString("fmt_$packageName", null)
-        return DisplayMode.entries.firstOrNull {
-            it.id == saved && it != DisplayMode.NATIVE_MIRROR && it != DisplayMode.DESKTOP_DEX
-        } ?: defaultMode
-    }
-
-    fun savePreferredFormat(packageName: String, mode: DisplayMode) {
-        if (mode == DisplayMode.NATIVE_MIRROR || mode == DisplayMode.DESKTOP_DEX) return
-        prefs.edit().putString("fmt_$packageName", mode.id).apply()
-    }
-
     fun saveCompanionApps(
         deviceSerial: String,
         entries: List<com.foldlink.app.companion.CompanionAppEntry>

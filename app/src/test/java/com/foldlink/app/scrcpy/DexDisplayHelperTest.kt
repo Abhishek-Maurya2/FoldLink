@@ -1,9 +1,7 @@
 package com.foldlink.app.scrcpy
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DexDisplayHelperTest {
@@ -57,22 +55,5 @@ class DexDisplayHelperTest {
         """.trimIndent()
 
         assertNull(DexDisplayHelper.parseScrcpyVirtualDisplayId(sample, expectedW = 1920, expectedH = 1200))
-    }
-
-    @Test
-    fun parseWindowingModeOutput_verifiesFreeformAndFullscreen() {
-        val freeformOut = """
-            Supports non-resizable in multi window: 1
-            display windowing mode=freeform for displayId=7
-        """.trimIndent()
-        assertEquals("freeform", DexDisplayHelper.parseWindowingModeOutput(freeformOut))
-        assertTrue(DexDisplayHelper.isFreeformVerified(freeformOut))
-
-        val fullOut = "display windowing mode=fullscreen for displayId=7"
-        assertEquals("fullscreen", DexDisplayHelper.parseWindowingModeOutput(fullOut))
-        assertFalse(DexDisplayHelper.isFreeformVerified(fullOut))
-
-        assertNull(DexDisplayHelper.parseWindowingModeOutput("Error: unknown display"))
-        assertFalse(DexDisplayHelper.isFreeformVerified("Error: unknown display"))
     }
 }

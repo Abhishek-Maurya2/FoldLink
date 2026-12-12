@@ -1,7 +1,6 @@
 package com.foldlink.app.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DisplayMode
 import com.foldlink.app.device.FoldPosture
 import java.util.Locale
@@ -27,21 +26,13 @@ data class AppStrings(
     val emptyRecents: String,
     val emptyApps: String,
     val favoriteDesc: String,
-    val openFitWindow: String,
-    val openPortraitPhone: String,
-    val openFold43: String,
-    val openTablet43: String,
     val removeFromFavorites: String,
     val addToFavorites: String,
     val pinShortcut: String,
 
-    // Bottom navigation & Donate
+    // Bottom navigation
     val tabApps: String,
     val tabMirror: String,
-    val tabDex: String,
-    val tabDesktop: String,
-    val donateLabel: String,
-    val donateContentDesc: String,
     val clipboardLabel: String,
 
     // Call control
@@ -68,10 +59,6 @@ data class AppStrings(
     val refreshAppsDesc: String,
     val switchUsbToWifi: String,
     val chipMirror: String,
-    val chipFold43: String,
-    val chipTablet43: String,
-    val chipDexMode: String,
-    val chipDesktopMode: String,
     val showSystemApps: String,
     val settingsLabel: String,
     val devicesLabel: String,
@@ -104,18 +91,11 @@ data class AppStrings(
     val reloadApps: String,
     val languageSectionLabel: String,
     val languageAutoLabel: String,
-    val supportCardTitle: String,
-    val supportCardSubtitle: String,
-    val supportButtonLabel: String,
     val engineLabel: String,
     val noCompanion: String,
     val audioOn: String,
     val audioOff: String,
     val realScreenPrefix: String,
-    val portraitPrefix: String,
-    val dexProfileLabel: String,
-    val desktopProfileLabel: String,
-    val presetAutoWindow: String,
     val maxFpsLabel: String,
     val videoCodecLabel: String,
     val bitrateLabel: String,
@@ -168,54 +148,29 @@ data class AppStrings(
     val navBack: String,
     val navHome: String,
     val navRecents: String,
-    val windowsPill: String,
-    val cascadeWindowsDesc: String,
     val displayAuto: String,
     val displayNumberPrefix: String,
     val displayAutoFollowFold: String,
     val primaryDisplayLabel: String,
     val displayGenericPrefix: String,
-    val formatPortraitShort: String,
-    val formatFitShort: String,
     val volDownDesc: String,
     val volUpDesc: String,
     val powerDesc: String,
     val turnOffPhysicalScreenDesc: String,
     val phoneAudioDesc: String,
-    val phoneAodDesc: String,
     val rotateDesc: String,
     val restartSessionDesc: String,
     val hideBarDesc: String,
     val showBarDesc: String,
     val protectedContentHint: String,
     val openingPrefix: String,
-    val unlockPhoneTitlePrefix: String,
-    val unlockDexDesc: String,
-    val unlockDesktopDesc: String,
-    val waitingUnlockAutoDex: String,
-    val waitingUnlockAutoDesktop: String,
-    val openAnyway: String,
     val continueOnPhone: String,
     val reconnectingAuto: String,
     val phoneDisconnectedHint: String,
     val retryAction: String,
     val connectionRestored: String,
-    val formatSwitchedPrefix: String,
-    val adjustingFormatPrefix: String,
-    val desktopWindowsOn: String,
-    val desktopFullscreenOn: String,
-    val retryingFreeform: String,
-    val appsCascaded: String,
-    val dexWindowManagerError: String,
-    val aodEnabledOnPhonePrefix: String,
-    val aodHiddenOnPhonePrefix: String,
     val noPhoneConnected: String,
-    val desktopStartFailedPrefix: String,
-    val causePrefix: String,
-    val unknownError: String,
     val remoteWindowError: String,
-    val dexLockedHintTemplate: String,
-    val dexTaskbarDisabledHintTemplate: String,
 
     // Controller / Toasts / Status
     val shortcutNotSupported: String,
@@ -242,17 +197,12 @@ data class AppStrings(
     val couldNotConnect: String,
     val aodReadyStatus: String,
     val aodConnectedStatus: String,
-    val aodDexActiveStatus: String,
-    val aodDesktopActiveStatus: String,
-    val donateCopiedFallback: String,
 
-    // Posture & DisplayMode names
+    // Posture names
     val postureUnknown: String,
     val postureFolded: String,
     val postureHalfOpened: String,
     val postureUnfolded: String,
-    val dexFullName: String,
-    val desktopFullName: String,
 
     // Phone Notification Sync & Notification Center
     val tabNotifications: String = "Alerts",
@@ -280,38 +230,12 @@ data class AppStrings(
         FoldPosture.UNFOLDED -> postureUnfolded
     }
 
-    fun desktopTabLabel(isSamsung: Boolean): String = if (isSamsung) tabDex else tabDesktop
-
-    fun desktopChipLabel(isSamsung: Boolean): String = if (isSamsung) chipDexMode else chipDesktopMode
-
-    fun desktopModeTitle(isSamsung: Boolean): String = if (isSamsung) dexFullName else desktopFullName
-
-    fun desktopProfileTitle(isSamsung: Boolean): String = if (isSamsung) dexProfileLabel else desktopProfileLabel
-
-    fun foldOrTabletChip(isFoldable: Boolean): String = if (isFoldable) chipFold43 else chipTablet43
-
-    fun openFoldOrTabletLabel(isFoldable: Boolean): String = if (isFoldable) openFold43 else openTablet43
-
-    fun presetLabel(preset: DesktopResolutionPreset): String = when (preset) {
-        DesktopResolutionPreset.AUTO_WINDOW -> presetAutoWindow
-        else -> preset.label
-    }
-
-    fun shortModeLabel(mode: DisplayMode, isSamsung: Boolean, isFoldable: Boolean): String = when (mode) {
+    fun shortModeLabel(mode: DisplayMode): String = when (mode) {
         DisplayMode.NATIVE_MIRROR -> tabMirror
-        DisplayMode.SMARTPHONE_PORTRAIT -> formatPortraitShort
-        DisplayMode.FOLD_INNER_LANDSCAPE -> foldOrTabletChip(isFoldable)
-        DisplayMode.FREEFORM_APP -> formatFitShort
-        DisplayMode.DESKTOP_DEX -> desktopTabLabel(isSamsung)
+        DisplayMode.FREEFORM_APP -> tabApps
     }
-
-    fun unlockPhoneTitle(deviceName: String): String = "$unlockPhoneTitlePrefix $deviceName"
 
     fun openingTitle(title: String): String = "$openingPrefix $title..."
-
-    fun aodEnabledOnPhone(deviceName: String): String = "$aodEnabledOnPhonePrefix $deviceName"
-
-    fun aodHiddenOnPhone(deviceName: String): String = "$aodHiddenOnPhonePrefix $deviceName"
 
     fun maxWindowsReached(maxWin: Int): String = maxWindowsReachedTemplate.replace("{n}", maxWin.toString())
 
@@ -322,14 +246,6 @@ data class AppStrings(
             .replace("{host}", host)
             .replace("{port}", port.toString())
             .replace("{attempt}", attempt.toString())
-
-    fun dexLockedHint(deviceName: String): String = dexLockedHintTemplate.replace("{device}", deviceName)
-
-    fun dexTaskbarDisabledHint(deviceName: String): String =
-        dexTaskbarDisabledHintTemplate.replace("{device}", deviceName)
-
-    fun desktopStartFailed(isSamsung: Boolean, cause: String?): String =
-        "$desktopStartFailedPrefix ${desktopModeTitle(isSamsung)}.\n$causePrefix ${cause ?: unknownError}"
 }
 
 val LocalStrings = staticCompositionLocalOf { englishStrings }
@@ -370,20 +286,12 @@ val englishStrings = AppStrings(
     emptyRecents = "You haven't opened any apps yet",
     emptyApps = "No apps found",
     favoriteDesc = "Favorite",
-    openFitWindow = "Open fit to window (no bars)",
-    openPortraitPhone = "Open in Portrait (Phone)",
-    openFold43 = "Open in Fold 4:3 (Landscape)",
-    openTablet43 = "Open in Tablet 4:3 (Landscape)",
     removeFromFavorites = "Remove from Favorites",
     addToFavorites = "Add to Favorites",
     pinShortcut = "Pin desktop shortcut",
 
     tabApps = "Apps",
     tabMirror = "Mirror",
-    tabDex = "DeX",
-    tabDesktop = "Desktop",
-    donateLabel = "Donate",
-    donateContentDesc = "Support FoldLink on Ko-fi",
     clipboardLabel = "Clipboard",
 
     incomingCallBanner = "Incoming call on your phone",
@@ -407,10 +315,6 @@ val englishStrings = AppStrings(
     refreshAppsDesc = "Refresh apps",
     switchUsbToWifi = "Switch to Wi-Fi (unplug cable)",
     chipMirror = "Mirror",
-    chipFold43 = "Fold 4:3",
-    chipTablet43 = "Tablet 4:3",
-    chipDexMode = "DeX Mode",
-    chipDesktopMode = "Desktop",
     showSystemApps = "Show system apps",
     settingsLabel = "Settings",
     devicesLabel = "Devices",
@@ -441,18 +345,11 @@ val englishStrings = AppStrings(
     reloadApps = "Reload apps",
     languageSectionLabel = "Language",
     languageAutoLabel = "Auto (System)",
-    supportCardTitle = "Support FoldLink",
-    supportCardSubtitle = "Free & ad-free. Buy me a coffee on Ko-fi to support ongoing development.",
-    supportButtonLabel = "Donate on Ko-fi",
     engineLabel = "scrcpy engine",
     noCompanion = "No Companion",
     audioOn = "Audio ✓",
     audioOff = "Audio OFF",
     realScreenPrefix = "Physical",
-    portraitPrefix = "Portrait",
-    dexProfileLabel = "Samsung DeX profile",
-    desktopProfileLabel = "Desktop Mode profile",
-    presetAutoWindow = "Fit to window",
     maxFpsLabel = "Max FPS",
     videoCodecLabel = "Video codec",
     bitrateLabel = "Bitrate",
@@ -478,12 +375,12 @@ val englishStrings = AppStrings(
     backToDrawer = "← Back to app drawer",
     disconnectLabel = "Disconnect",
     connectYourPhone = "Connect your Android phone",
-    setupDescription = "scrcpy v5.0.1 engine over Wireless Debugging (or USB-C). Open phone apps in resizable windows with audio, mirror the screen, or launch Desktop / Samsung DeX.",
+    setupDescription = "scrcpy v5.0.1 engine over Wireless Debugging (or USB-C). Open phone apps in resizable windows with audio or mirror your screen.",
     availableDevices = "Available devices",
     scanDesc = "Scan",
     connectingDefault = "Connecting...",
     recommendedTag = "Recommended",
-    usbSamsungSubtitle = "USB-C • Samsung (DeX / Galaxy)",
+    usbSamsungSubtitle = "USB-C • Samsung Galaxy",
     usbGenericSubtitle = "USB-C Cable",
     noDevicesHint = "Enable Wireless Debugging on your phone (same Wi-Fi) or connect via USB-C with USB Debugging.",
     savedDevices = "Saved",
@@ -503,54 +400,29 @@ val englishStrings = AppStrings(
     navBack = "Back",
     navHome = "Home",
     navRecents = "Recents",
-    windowsPill = "Windows",
-    cascadeWindowsDesc = "Convert & cascade apps as floating windows",
     displayAuto = "Display: Auto",
     displayNumberPrefix = "Display #",
     displayAutoFollowFold = "Automatic (follows fold state)",
     primaryDisplayLabel = "Main display (ID 0)",
     displayGenericPrefix = "Display",
-    formatPortraitShort = "Portrait",
-    formatFitShort = "Fit",
     volDownDesc = "Volume down",
     volUpDesc = "Volume up",
     powerDesc = "Power",
     turnOffPhysicalScreenDesc = "Turn off physical screen",
     phoneAudioDesc = "Phone audio",
-    phoneAodDesc = "Toggle OLED AOD on phone",
     rotateDesc = "Rotate",
     restartSessionDesc = "Restart session",
     hideBarDesc = "Hide bar",
     showBarDesc = "Show bar",
     protectedContentHint = "No video output: the app may be displaying protected content (FLAG_SECURE) blocked by Android security.",
     openingPrefix = "Opening",
-    unlockPhoneTitlePrefix = "Unlock",
-    unlockDexDesc = "Samsung DeX requires your phone to be unlocked to load the wallpaper, taskbar, clock, Wi-Fi, and Apps menu.",
-    unlockDesktopDesc = "Desktop Mode requires your phone to be unlocked to load the desktop environment and taskbar.",
-    waitingUnlockAutoDex = "Waiting for unlock... DeX will start automatically",
-    waitingUnlockAutoDesktop = "Waiting for unlock... Desktop will start automatically",
-    openAnyway = "Open anyway",
     continueOnPhone = "Continue on your phone",
     reconnectingAuto = "Connection briefly interrupted. Reconnecting automatically...",
     phoneDisconnectedHint = "Phone disconnected. Reconnect from FoldLink to restore this window.",
     retryAction = "Retry",
     connectionRestored = "Connection restored — resuming session...",
-    formatSwitchedPrefix = "Format",
-    adjustingFormatPrefix = "Switching to",
-    desktopWindowsOn = "Desktop windows enabled — apps will open resizable",
-    desktopFullscreenOn = "Fullscreen mode enabled on Desktop",
-    retryingFreeform = "Retrying freeform windows (check logs if it persists)",
-    appsCascaded = "Apps arranged as floating cascade windows",
-    dexWindowManagerError = "Could not reach Desktop window manager",
-    aodEnabledOnPhonePrefix = "OLED AOD enabled on",
-    aodHiddenOnPhonePrefix = "OLED AOD hidden on",
     noPhoneConnected = "No phone connected. Open FoldLink to reconnect.",
-    desktopStartFailedPrefix = "Could not start",
-    causePrefix = "Cause:",
-    unknownError = "unknown error",
     remoteWindowError = "Could not open remote window",
-    dexLockedHintTemplate = "Phone locked: unlock {device} and tap Restart (↻) to show the taskbar, clock, and Apps menu.",
-    dexTaskbarDisabledHintTemplate = "Taskbar is disabled on {device} (Settings → Display → Taskbar).",
 
     shortcutNotSupported = "Your launcher does not support pinned shortcuts",
     shortcutCreatedPrefix = "Shortcut created for",
@@ -576,16 +448,11 @@ val englishStrings = AppStrings(
     couldNotConnect = "Could not connect",
     aodReadyStatus = "Ready to cast apps",
     aodConnectedStatus = "Connected to FoldLink",
-    aodDexActiveStatus = "Samsung DeX active",
-    aodDesktopActiveStatus = "Desktop Mode active",
-    donateCopiedFallback = "Ko-fi link copied: https://ko-fi.com/ivan_1981",
 
     postureUnknown = "Unknown",
     postureFolded = "Folded (Cover)",
     postureHalfOpened = "Flex / Half-open",
     postureUnfolded = "Unfolded (Inner)",
-    dexFullName = "Samsung DeX",
-    desktopFullName = "Desktop Mode",
 
     tabNotifications = "Alerts",
     notificationsCenterTitle = "Phone Notifications",
@@ -625,20 +492,12 @@ val spanishStrings = AppStrings(
     emptyRecents = "Aún no has abierto ninguna app",
     emptyApps = "No se encontraron apps",
     favoriteDesc = "Favorita",
-    openFitWindow = "Abrir adaptado a ventana (sin barras)",
-    openPortraitPhone = "Abrir en Vertical (Teléfono)",
-    openFold43 = "Abrir en Fold 4:3 (Horizontal)",
-    openTablet43 = "Abrir en Tablet 4:3 (Horizontal)",
     removeFromFavorites = "Quitar de Favoritas",
     addToFavorites = "Añadir a Favoritas",
     pinShortcut = "Anclar acceso directo",
 
     tabApps = "Apps",
     tabMirror = "Duplicar",
-    tabDex = "DeX",
-    tabDesktop = "Escritorio",
-    donateLabel = "Donar",
-    donateContentDesc = "Apoyar a FoldLink en Ko-fi",
     clipboardLabel = "Portapapeles",
 
     incomingCallBanner = "Llamada entrante en tu móvil",
@@ -662,10 +521,6 @@ val spanishStrings = AppStrings(
     refreshAppsDesc = "Actualizar apps",
     switchUsbToWifi = "Pasar a Wi-Fi (desconectar cable)",
     chipMirror = "Duplicar",
-    chipFold43 = "Fold 4:3",
-    chipTablet43 = "Tablet 4:3",
-    chipDexMode = "Modo DeX",
-    chipDesktopMode = "Escritorio",
     showSystemApps = "Mostrar apps de sistema",
     settingsLabel = "Ajustes",
     devicesLabel = "Móviles",
@@ -696,18 +551,11 @@ val spanishStrings = AppStrings(
     reloadApps = "Recargar apps",
     languageSectionLabel = "Idioma",
     languageAutoLabel = "Auto (Sistema)",
-    supportCardTitle = "Apoya a FoldLink",
-    supportCardSubtitle = "Gratis y sin anuncios. Invítame a un café en Ko-fi para seguir mejorándolo.",
-    supportButtonLabel = "Donar en Ko-fi",
     engineLabel = "Motor scrcpy",
     noCompanion = "Sin Companion",
     audioOn = "Audio ✓",
     audioOff = "Audio OFF",
     realScreenPrefix = "Real",
-    portraitPrefix = "Vertical",
-    dexProfileLabel = "Perfil Samsung DeX",
-    desktopProfileLabel = "Perfil Modo Escritorio",
-    presetAutoWindow = "Ajustar a ventana",
     maxFpsLabel = "FPS máximos",
     videoCodecLabel = "Códec de vídeo",
     bitrateLabel = "Bitrate",
@@ -733,12 +581,12 @@ val spanishStrings = AppStrings(
     backToDrawer = "← Volver al cajón de apps",
     disconnectLabel = "Desconectar",
     connectYourPhone = "Conecta tu teléfono Android",
-    setupDescription = "Motor scrcpy v5.0.1 sobre Depuración inalámbrica (o USB-C). Abre apps en ventanas con audio, duplica la pantalla o lanza Escritorio / Samsung DeX.",
+    setupDescription = "Motor scrcpy v5.0.1 sobre Depuración inalámbrica (o USB-C). Abre apps del móvil en ventanas redimensionables con audio o duplica la pantalla.",
     availableDevices = "Dispositivos disponibles",
     scanDesc = "Escanear",
     connectingDefault = "Conectando...",
     recommendedTag = "Recomendado",
-    usbSamsungSubtitle = "USB-C • Samsung (DeX / Galaxy)",
+    usbSamsungSubtitle = "USB-C • Samsung Galaxy",
     usbGenericSubtitle = "Cable USB-C",
     noDevicesHint = "Activa Depuración inalámbrica en tu móvil (misma Wi-Fi) o conecta por USB-C con Depuración USB.",
     savedDevices = "Guardados",
@@ -758,54 +606,29 @@ val spanishStrings = AppStrings(
     navBack = "Atrás",
     navHome = "Inicio",
     navRecents = "Recientes",
-    windowsPill = "Ventanas",
-    cascadeWindowsDesc = "Enventanar y organizar apps en cascada",
     displayAuto = "Pantalla: Auto",
     displayNumberPrefix = "Pantalla #",
     displayAutoFollowFold = "Automática (sigue plegado)",
     primaryDisplayLabel = "Pantalla principal (ID 0)",
     displayGenericPrefix = "Pantalla",
-    formatPortraitShort = "Vertical",
-    formatFitShort = "Adaptar",
     volDownDesc = "Bajar volumen",
     volUpDesc = "Subir volumen",
     powerDesc = "Encendido",
     turnOffPhysicalScreenDesc = "Apagar pantalla física",
     phoneAudioDesc = "Audio del móvil",
-    phoneAodDesc = "Pantalla AOD OLED en el móvil",
     rotateDesc = "Rotar",
     restartSessionDesc = "Reiniciar sesión",
     hideBarDesc = "Ocultar barra",
     showBarDesc = "Mostrar barra",
     protectedContentHint = "Pantalla sin vídeo: la app puede estar mostrando contenido protegido (FLAG_SECURE) que Android bloquea por seguridad.",
     openingPrefix = "Abriendo",
-    unlockPhoneTitlePrefix = "Desbloquea tu",
-    unlockDexDesc = "Samsung DeX requiere el teléfono desbloqueado para cargar el fondo de pantalla, la barra de tareas, el reloj, Wi-Fi y el menú de aplicaciones.",
-    unlockDesktopDesc = "El modo escritorio requiere el teléfono desbloqueado para cargar el escritorio y la barra de tareas.",
-    waitingUnlockAutoDex = "Esperando desbloqueo... DeX se abrirá automáticamente",
-    waitingUnlockAutoDesktop = "Esperando desbloqueo... el escritorio se abrirá automáticamente",
-    openAnyway = "Abrir de todos modos",
     continueOnPhone = "Continúa en tu móvil",
     reconnectingAuto = "Se perdió la conexión momentáneamente. Reconectando automáticamente...",
     phoneDisconnectedHint = "El teléfono se desconectó. Vuelve a conectarlo desde FoldLink para recuperar esta ventana.",
     retryAction = "Reintentar",
     connectionRestored = "Conexión restaurada — reanudando sesión...",
-    formatSwitchedPrefix = "Formato",
-    adjustingFormatPrefix = "Ajustando a",
-    desktopWindowsOn = "Modo ventanas desktop activo — las apps se abrirán redimensionables",
-    desktopFullscreenOn = "Modo pantalla completa activado",
-    retryingFreeform = "Reintentando activar ventanas libres (revisa logs si persiste)",
-    appsCascaded = "Apps organizadas como ventanas flotantes en cascada",
-    dexWindowManagerError = "No se pudo conectar con el gestor de ventanas",
-    aodEnabledOnPhonePrefix = "Pantalla AOD OLED activada en",
-    aodHiddenOnPhonePrefix = "Pantalla AOD ocultada en",
     noPhoneConnected = "No hay ningún teléfono conectado. Abre FoldLink para reconectar.",
-    desktopStartFailedPrefix = "No se pudo iniciar",
-    causePrefix = "Causa:",
-    unknownError = "error desconocido",
     remoteWindowError = "No se pudo abrir la ventana remota",
-    dexLockedHintTemplate = "Teléfono bloqueado: desbloquea {device} y pulsa Reiniciar (↻) para ver la barra de tareas, reloj y menú de apps.",
-    dexTaskbarDisabledHintTemplate = "La «Barra de tareas» está desactivada en {device} (Ajustes → Pantalla → Barra de tareas).",
 
     shortcutNotSupported = "Tu escritorio no admite accesos directos anclados",
     shortcutCreatedPrefix = "Acceso directo creado para",
@@ -831,16 +654,11 @@ val spanishStrings = AppStrings(
     couldNotConnect = "No se pudo conectar",
     aodReadyStatus = "Listo para proyectar apps",
     aodConnectedStatus = "Conectado con FoldLink",
-    aodDexActiveStatus = "Samsung DeX activo",
-    aodDesktopActiveStatus = "Modo Escritorio activo",
-    donateCopiedFallback = "Enlace Ko-fi copiado: https://ko-fi.com/ivan_1981",
 
     postureUnknown = "Desconocido",
     postureFolded = "Plegado (Cubierta)",
     postureHalfOpened = "Flex / Semiabierto",
     postureUnfolded = "Desplegado (Interna)",
-    dexFullName = "Samsung DeX",
-    desktopFullName = "Modo Escritorio",
 
     tabNotifications = "Alertas",
     notificationsCenterTitle = "Notificaciones del móvil",

@@ -12,7 +12,6 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -40,7 +39,6 @@ import com.foldlink.app.companion.CompanionClient
 import com.foldlink.app.companion.NotifAccessState
 import com.foldlink.app.companion.PhoneCallState
 import com.foldlink.app.companion.PhoneNotification
-import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DeviceAppRepository
 import com.foldlink.app.device.DeviceInspector
 import com.foldlink.app.device.DeviceProfile
@@ -52,7 +50,6 @@ import com.foldlink.app.device.StreamSettings
 import com.foldlink.app.device.VideoCodecPreference
 import com.foldlink.app.i18n.AppLanguage
 import com.foldlink.app.i18n.AppStrings
-import com.foldlink.app.i18n.DONATE_URL
 import com.foldlink.app.i18n.stringsForCode
 import com.foldlink.app.notifications.PhoneAppNotifGroup
 import com.foldlink.app.notifications.PhoneNotificationSyncManager
@@ -541,19 +538,6 @@ class FoldLinkController(private val appContext: Context) {
             model.take(28)
         } else {
             "FoldLink"
-        }
-    }
-
-    fun openDonatePage(callerContext: Context) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val opened = runCatching {
-            callerContext.startActivity(intent)
-        }.isSuccess
-        if (!opened) {
-            clipboardSyncManager.writeHostClipboard(DONATE_URL)
-            showToast(currentStrings().donateCopiedFallback)
         }
     }
 
@@ -1356,12 +1340,6 @@ class FoldLinkController(private val appContext: Context) {
         }
     }
 
-    fun getPreferredFormatForApp(packageName: String): DisplayMode = appRepository.loadPreferredFormat(packageName)
-
-    fun savePreferredFormatForApp(packageName: String, mode: DisplayMode) {
-        appRepository.savePreferredFormat(packageName, mode)
-    }
-
     fun loadAppIconBitmap(iconPath: String?): Bitmap? = appRepository.loadIconBitmap(iconPath)
 
     // ---- Phone Notification Sync Actions & Tap-to-Open ----
@@ -1430,10 +1408,7 @@ class FoldLinkController(private val appContext: Context) {
 
         val maxWin = _state.value.settings.maxSimultaneousWindows.coerceIn(1, 5)
         if (openWindows.size >= maxWin) {
-            val fallbackWinKey = listOf(
-                "mode:${DisplayMode.DESKTOP_DEX.id}",
-                "mode:${DisplayMode.NATIVE_MIRROR.id}"
-            ).firstOrNull { wk ->
+            val fallbackWinKey = "mode:${DisplayMode.NATIVE_MIRROR.id}".takeIf { wk ->
                 val w = openWindows[wk]?.get()
                 w != null && !w.isFinishing && !w.isDestroyed
             }
@@ -1451,11 +1426,6 @@ class FoldLinkController(private val appContext: Context) {
         val resolvedTitle = matchingApp?.name ?: appName?.takeIf { it.isNotBlank() } ?: packageName
         val resolvedIconPath = matchingApp?.iconPath
             ?: notificationSyncManager.resolveAppIconFile(packageName)?.absolutePath
-        val phoneDefaultMode = if (_state.value.deviceProfile?.foldPosture == FoldPosture.UNFOLDED) {
-            DisplayMode.FOLD_INNER_LANDSCAPE
-        } else {
-            DisplayMode.SMARTPHONE_PORTRAIT
-        }
         val serial = _state.value.deviceProfile?.serial
         if (serial != null) {
             val nextRecents = appRepository.recordRecentApp(serial, packageName)
@@ -1465,7 +1435,7 @@ class FoldLinkController(private val appContext: Context) {
             callerContext = callerContext,
             windowKey = packageName,
             title = resolvedTitle,
-            mode = phoneDefaultMode,
+            mode = DisplayMode.FREEFORM_APP,
             packageName = packageName,
             iconPath = resolvedIconPath,
             pendingNotifKey = notifKey
@@ -1524,12 +1494,7 @@ class FoldLinkController(private val appContext: Context) {
         app: RemoteAppInfo,
         mode: DisplayMode? = null
     ) {
-        val phoneDefaultMode = if (_state.value.deviceProfile?.foldPosture == FoldPosture.UNFOLDED) {
-            DisplayMode.FOLD_INNER_LANDSCAPE
-        } else {
-            DisplayMode.SMARTPHONE_PORTRAIT
-        }
-        val chosenMode = mode ?: phoneDefaultMode
+        val chosenMode = mode ?: DisplayMode.FREEFORM_APP
         val serial = _state.value.deviceProfile?.serial
         if (serial != null) {
             val nextRecents = appRepository.recordRecentApp(serial, app.packageName)
@@ -1548,14 +1513,9 @@ class FoldLinkController(private val appContext: Context) {
     fun launchScreenModeInWindow(callerContext: Context, mode: DisplayMode) {
         val profile = _state.value.deviceProfile
         val deviceName = profile?.displayTitle ?: "Android"
-        val isSamsung = profile?.isSamsung == true
-        val isFoldable = profile?.isFoldable == true
         val s = currentStrings()
         val title = when (mode) {
-            DisplayMode.DESKTOP_DEX -> "${s.desktopModeTitle(isSamsung)} — $deviceName"
-            DisplayMode.FOLD_INNER_LANDSCAPE -> "${s.foldOrTabletChip(isFoldable)} — $deviceName"
-            DisplayMode.SMARTPHONE_PORTRAIT -> "${s.formatPortraitShort} — $deviceName"
-            DisplayMode.FREEFORM_APP -> "${s.formatFitShort} — $deviceName"
+            DisplayMode.FREEFORM_APP -> "${s.tabApps} — $deviceName"
             DisplayMode.NATIVE_MIRROR -> "${s.tabMirror} — $deviceName"
         }
         openCastWindow(
@@ -1627,24 +1587,7 @@ class FoldLinkController(private val appContext: Context) {
         val dm = callerContext.resources.displayMetrics
         val density = dm.density
         val profile = _state.value.deviceProfile
-        val targetSpec = profile?.resolveVirtualDisplaySpec(
-            mode = mode,
-            settings = _state.value.settings,
-            hostDensityDpi = dm.densityDpi
-        )
         val (wDp, hDp) = when (mode) {
-            DisplayMode.DESKTOP_DEX -> 1280 to 760
-            DisplayMode.FOLD_INNER_LANDSCAPE -> {
-                val h = 680
-                val ratio = if (targetSpec != null && targetSpec.height > 0) {
-                    targetSpec.width.toFloat() / targetSpec.height.toFloat()
-                } else {
-                    4f / 3f
-                }
-                val w = ((h - 40) * ratio).toInt().coerceIn(720, 1080)
-                w to h
-            }
-
             DisplayMode.FREEFORM_APP -> {
                 if (profile?.foldPosture == FoldPosture.UNFOLDED) {
                     val h = 680
@@ -1663,16 +1606,6 @@ class FoldLinkController(private val appContext: Context) {
                     val w = ((h - 40) * ratio).toInt().coerceIn(380, 520)
                     w to h
                 }
-            }
-            DisplayMode.SMARTPHONE_PORTRAIT -> {
-                val h = 760
-                val ratio = if (targetSpec != null && targetSpec.height > 0) {
-                    targetSpec.width.toFloat() / targetSpec.height.toFloat()
-                } else {
-                    1248f / 1972f
-                }
-                val w = ((h - 40) * ratio).toInt().coerceIn(380, 520)
-                w to h
             }
 
             DisplayMode.NATIVE_MIRROR -> {
@@ -1813,48 +1746,6 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     /**
-     * Synchronously dismisses CastAodActivity on Display #0 and wakes the phone BEFORE
-     * checking Keyguard lock state or creating a Samsung DeX / Desktop VirtualDisplay, avoiding any
-     * race where CastAodActivity's immersive hide(systemBars()) is still active at display creation.
-     */
-    fun preparePhoneForDexSync(client: AdbClient) {
-        if (!client.isConnected) return
-        hidePhoneCastAodSync(client)
-        try {
-            val power = client.shell("timeout 3 dumpsys power 2>/dev/null | grep -m1 'mWakefulness='")
-            if (power.contains("Asleep", ignoreCase = true) || power.contains("Dozing", ignoreCase = true)) {
-                client.shell("timeout 3 input keyevent KEYCODE_WAKEUP 2>/dev/null")
-            }
-            Thread.sleep(180)
-        } catch (_: Exception) {
-        }
-    }
-
-    /**
-     * Activates the OLED Cast AOD overlay on Display #0 (e.g. right after Desktop / DeX finishes
-     * initializing while unlocked) when the user has Cast AOD enabled in settings.
-     */
-    fun activatePhoneCastAodIfEnabled(statusLine: String) {
-        if (!_state.value.settings.castAodOnPhone) return
-        setPhoneCastAodVisible(visible = true, statusLine = statusLine)
-    }
-
-    /**
-     * Explicitly shows or hides the OLED Cast AOD overlay on Display #0.
-     */
-    fun setPhoneCastAodVisible(visible: Boolean, statusLine: String = currentStrings().aodDexActiveStatus) {
-        val client = activeAdbClient ?: return
-        if (!client.isConnected) return
-        scope.launch(Dispatchers.IO) {
-            if (visible) {
-                activatePhoneCastAodSync(client, statusLine)
-            } else {
-                hidePhoneCastAodSync(client)
-            }
-        }
-    }
-
-    /**
      * Ensures the physical phone is awake (or showing FoldLink Companion's OLED AOD clock screen)
      * in parallel with starting a scrcpy session — NEVER blocks window startup.
      */
@@ -1862,10 +1753,6 @@ class FoldLinkController(private val appContext: Context) {
         val client = activeAdbClient ?: return
         if (!client.isConnected) return
         scope.launch(Dispatchers.IO) {
-            if (mode == DisplayMode.DESKTOP_DEX) {
-                preparePhoneForDexSync(client)
-                return@launch
-            }
             if (mode == DisplayMode.NATIVE_MIRROR) {
                 hidePhoneCastAodSync(client)
                 try {
@@ -1959,12 +1846,18 @@ class FoldLinkController(private val appContext: Context) {
                                 val ratio = minOf(w, h).toFloat() / maxOf(w, h).toFloat()
                                 updated = if (posture == FoldPosture.UNFOLDED || ratio >= 0.72f) {
                                     updated.copy(
+                                        physicalWidth = w,
+                                        physicalHeight = h,
+                                        physicalDensity = density,
                                         unfoldedWidth = maxOf(w, h),
                                         unfoldedHeight = minOf(w, h),
                                         unfoldedDensity = density
                                     )
                                 } else {
                                     updated.copy(
+                                        physicalWidth = w,
+                                        physicalHeight = h,
+                                        physicalDensity = density,
                                         foldedWidth = minOf(w, h),
                                         foldedHeight = maxOf(w, h),
                                         foldedDensity = density
@@ -2000,9 +1893,6 @@ class FoldLinkController(private val appContext: Context) {
         val codecName = settingsPrefs.getString("codec", VideoCodecPreference.H264.name)
         val codec = VideoCodecPreference.entries.firstOrNull { it.name == codecName }
             ?: VideoCodecPreference.H264
-        val presetName = settingsPrefs.getString("desktop_preset", DesktopResolutionPreset.FHD_1080P.name)
-        val preset = DesktopResolutionPreset.entries.firstOrNull { it.name == presetName }
-            ?: DesktopResolutionPreset.FHD_1080P
         val langCode = settingsPrefs.getString("app_language", AppLanguage.AUTO.code) ?: AppLanguage.AUTO.code
         return StreamSettings(
             codec = codec,
@@ -2012,7 +1902,6 @@ class FoldLinkController(private val appContext: Context) {
             turnScreenOffOnMirror = settingsPrefs.getBoolean("screen_off_mirror", false),
             turnScreenOffOnApps = settingsPrefs.getBoolean("screen_off_apps", false),
             stayAwake = settingsPrefs.getBoolean("stay_awake", true),
-            desktopPreset = preset,
             autoSyncClipboard = settingsPrefs.getBoolean("auto_clipboard", true),
             hidePhoneSoftKeyboard = settingsPrefs.getBoolean("hide_soft_kb", true),
             maxSimultaneousWindows = settingsPrefs.getInt("max_windows", 3).coerceIn(1, 5),
@@ -2037,7 +1926,6 @@ class FoldLinkController(private val appContext: Context) {
             .putBoolean("screen_off_mirror", s.turnScreenOffOnMirror)
             .putBoolean("screen_off_apps", s.turnScreenOffOnApps)
             .putBoolean("stay_awake", s.stayAwake)
-            .putString("desktop_preset", s.desktopPreset.name)
             .putBoolean("auto_clipboard", s.autoSyncClipboard)
             .putBoolean("hide_soft_kb", s.hidePhoneSoftKeyboard)
             .putInt("max_windows", s.maxSimultaneousWindows)

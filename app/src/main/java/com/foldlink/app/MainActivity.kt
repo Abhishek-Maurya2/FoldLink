@@ -31,7 +31,7 @@ import com.foldlink.app.ui.theme.FoldLinkTheme
 import com.foldlink.app.viewmodel.ConnectionStatus
 
 /**
- * Compact floating launcher window with Apps, Mirror, DeX / Desktop, Ko-fi Donate button,
+ * Compact floating launcher window with Apps, Mirror,
  * multi-device switcher, persistent phone music/audio controls, live call control
  * (Answer / Hang up / Speaker), pinned shortcut deep-linking, and diagnostics.
  */
@@ -108,7 +108,6 @@ class MainActivity : ComponentActivity() {
                         onToggleFavorite = controller::toggleFavoriteApp,
                         onPinShortcut = { app -> controller.pinAppShortcut(this, app) },
                         onLaunchScreenMode = { mode -> controller.launchScreenModeInWindow(this, mode) },
-                        onOpenDonate = { controller.openDonatePage(this) },
                         onPushClipboard = controller::pushClipboardToPhone,
                         onPullClipboard = controller::pullClipboardFromPhone,
                         onSendCustomClipboard = controller::sendTextToPhoneClipboard,

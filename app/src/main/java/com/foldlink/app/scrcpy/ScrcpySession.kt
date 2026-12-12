@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
- * Orchestrates an ultra-low-latency scrcpy v5.0.1 mirroring / Virtual Display / DeX session.
+ * Orchestrates an ultra-low-latency scrcpy v5.0.1 mirroring / Virtual Display session.
  *
  * v4.0.0 Zero-Latency Turbo Engine:
  * - Over Wi-Fi, automatically establishes dedicated raw LAN TCP sockets via FoldLink DirectBridge
@@ -42,7 +42,6 @@ class ScrcpySession(
     private val virtualDisplaySpec: VirtualDisplaySpec?,
     private val initialAppPackage: String? = null,
     private val vdDestroyContent: Boolean = false,
-    private val dexFreeformWindows: Boolean = true,
     val enableAudio: Boolean = true,
     private val targetDisplayId: Int? = null,
     private val onDimensionsChanged: (width: Int, height: Int) -> Unit,
@@ -52,7 +51,6 @@ class ScrcpySession(
     private val onFirstFrameRendered: () -> Unit = {},
     private val onVirtualDisplayReady: (displayId: Int) -> Unit = {},
     private val onRemoteClipboard: (String) -> Unit,
-    private val onDexStatusHint: (String) -> Unit = {},
     private val onSessionClosed: (reason: String?) -> Unit
 ) : Closeable, RemoteInputSink {
 
@@ -84,17 +82,11 @@ class ScrcpySession(
     var usingDirectLan: Boolean = false
         private set
 
-    @Volatile
-    var dexFreeformVerified: Boolean = false
-        private set
-
     private var serverShellChannel: AdbChannel? = null
     private var directBridgeBundle: DirectBridgeClient.DirectBridgeBundle? = null
     private var videoChannel: AdbChannel? = null
     private var audioChannel: AdbChannel? = null
     private var controlChannel: AdbChannel? = null
-    @Volatile
-    private var dexAgentChannel: AdbChannel? = null
 
     private val videoDecoder = ScrcpyVideoDecoder(
         onDimensionsChanged = { w, h ->
@@ -122,7 +114,6 @@ class ScrcpySession(
     private var controlWriteThread: Thread? = null
     private var controlReadThread: Thread? = null
     private var serverLogThread: Thread? = null
-    private var dexAgentLogThread: Thread? = null
 
     fun attachSurface(surface: Surface?) {
         val attached = videoDecoder.setSurface(surface)
@@ -262,11 +253,6 @@ class ScrcpySession(
         if (!initialAppPackage.isNullOrBlank()) {
             startApp(initialAppPackage)
         }
-
-        // 7. For Samsung One UI 9 DeX, run post-connect freeform & taskbar check AFTER streams are live
-        if (displayMode == DisplayMode.DESKTOP_DEX) {
-            configureOneUiDexDisplayAsync()
-        }
     }
 
     /**
@@ -275,9 +261,7 @@ class ScrcpySession(
      * 2. Fallback `cmd display get-displays` / `dumpsys display` matching the active scrcpy virtual
      *    display dimensions (eliminates silent bailouts when stdout arrives late over Direct LAN).
      */
-    fun resolveVirtualDisplayIdSync(): Int = resolveDexVirtualDisplayIdSync()
-
-    private fun resolveDexVirtualDisplayIdSync(): Int {
+    fun resolveVirtualDisplayIdSync(): Int {
         var vdId = virtualDisplayId
         var waitTicks = 0
         while (vdId <= 0 && waitTicks < 12 && !closed.get()) {
@@ -286,7 +270,7 @@ class ScrcpySession(
             waitTicks++
         }
         if (vdId > 0) {
-            DiagnosticLogBuffer.i(TAG, "OneUI DeX virtualDisplayId=#$vdId (source=server-stdout)")
+            DiagnosticLogBuffer.i(TAG, "VirtualDisplayId=#$vdId (source=server-stdout)")
             return vdId
         }
 
@@ -303,7 +287,7 @@ class ScrcpySession(
                     virtualDisplayId = parsed
                     DiagnosticLogBuffer.i(
                         TAG,
-                        "OneUI DeX virtualDisplayId=#$parsed (source=cmd-display, attempt=$attempt)"
+                        "VirtualDisplayId=#$parsed (source=cmd-display, attempt=$attempt)"
                     )
                     return parsed
                 }
@@ -320,7 +304,7 @@ class ScrcpySession(
                     virtualDisplayId = parsedDump
                     DiagnosticLogBuffer.i(
                         TAG,
-                        "OneUI DeX virtualDisplayId=#$parsedDump (source=dumpsys-display, attempt=$attempt)"
+                        "VirtualDisplayId=#$parsedDump (source=dumpsys-display, attempt=$attempt)"
                     )
                     return parsedDump
                 }
@@ -330,237 +314,8 @@ class ScrcpySession(
             if (attempt < 3) Thread.sleep(350)
         }
 
-        DiagnosticLogBuffer.w(TAG, "OneUI DeX: could not resolve virtualDisplayId (size=${videoWidth}x$videoHeight)")
+        DiagnosticLogBuffer.w(TAG, "Could not resolve virtualDisplayId (size=${videoWidth}x$videoHeight)")
         return -1
-    }
-
-    /**
-     * Directly invokes AOSP `cmd window set-display-windowing-mode` (avoiding `/system/bin/wm` exit-code traps),
-     * enables runtime non-resizable multi-window support when freeform is requested, and verifies the
-     * active mode via `cmd window get-display-windowing-mode`.
-     */
-    private fun applyAndVerifyDexWindowingModeSync(vdId: Int, freeform: Boolean): Boolean {
-        val modeCode = if (freeform) 5 else 1
-        val cmd = buildString {
-            append("timeout 3 cmd window set-display-windowing-mode -d $vdId $modeCode 2>&1; ")
-            if (freeform) {
-                append("timeout 2 cmd window set-multi-window-config --supportsNonResizable 1 2>&1; ")
-            }
-            append("timeout 2 cmd window get-display-windowing-mode -d $vdId 2>&1")
-        }
-        val out = adbClient.shell(cmd).trim()
-        val parsedMode = DexDisplayHelper.parseWindowingModeOutput(out)
-        val verified = if (freeform) {
-            DexDisplayHelper.isFreeformVerified(out)
-        } else {
-            parsedMode == "fullscreen" || parsedMode == "1"
-        }
-        if (freeform) {
-            dexFreeformVerified = verified
-        } else if (verified) {
-            dexFreeformVerified = false
-        }
-        DiagnosticLogBuffer.i(
-            TAG,
-            "OneUI DeX display #$vdId setMode=$modeCode verified=$verified (actual=${parsedMode ?: "unknown"} raw=${out.replace('\n', ' ').take(180)})"
-        )
-        return verified
-    }
-
-    /**
-     * Starts the transient UID-2000 DexWindowAgent tied to this session's lifetime so even
-     * previously-fullscreen tasks reactivated from phone Recents (e.g. WhatsApp) are atomically
-     * converted via WindowContainerTransaction into movable, resizable floating desktop windows.
-     */
-    private fun startDexWindowAgent(vdId: Int, enforceFreeform: Boolean) {
-        if (closed.get() || vdId <= 0) return
-        if (dexAgentChannel != null && dexAgentChannel?.isClosed == false) return
-        try {
-            ScrcpyServerDeployer.ensureAgentDeployed(context, adbClient)
-            val agentCmd = "CLASSPATH=${ScrcpyServerDeployer.REMOTE_AGENT_PATH} " +
-                "app_process / com.foldlink.agent.DexWindowAgent " +
-                "$vdId $videoWidth $videoHeight ${if (enforceFreeform) 1 else 0}"
-            val ch = adbClient.openStream("shell:$agentCmd")
-            dexAgentChannel = ch
-            DiagnosticLogBuffer.i(TAG, "Started DexWindowAgent for display #$vdId (${videoWidth}x$videoHeight enforce=$enforceFreeform)")
-            dexAgentLogThread = Thread({
-                try {
-                    ch.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { line ->
-                            val clean = line.trim()
-                            if (clean.isNotEmpty()) {
-                                DiagnosticLogBuffer.i(TAG, "[dex-agent] $clean")
-                                if (clean.startsWith("DEXWIN|DISPLAY|") && clean.contains("|actual=5")) {
-                                    dexFreeformVerified = true
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-            }, "FoldLink-DexAgentLog").apply {
-                isDaemon = true
-                start()
-            }
-        } catch (e: Exception) {
-            DiagnosticLogBuffer.w(TAG, "DexWindowAgent start warning: ${e.message}")
-        }
-    }
-
-    private fun sendDexAgentCommand(command: String): Boolean {
-        val ch = dexAgentChannel ?: return false
-        if (ch.isClosed) return false
-        return try {
-            ch.outputStream.write("$command\n".toByteArray(Charsets.UTF_8))
-            ch.outputStream.flush()
-            true
-        } catch (e: Exception) {
-            DiagnosticLogBuffer.w(TAG, "DexWindowAgent cmd '$command' failed: ${e.message}")
-            false
-        }
-    }
-
-    /**
-     * Post-connect One UI 9 DeX configurator:
-     * 1. Reliably resolves virtualDisplayId (stdout + `cmd display get-displays` fallback).
-     * 2. Lets SecondaryLauncher + Wallpaper + DeX Taskbar attach cleanly (350ms).
-     * 3. Directly applies and verifies `cmd window set-display-windowing-mode -d <id> 5` +
-     *    runtime `--supportsNonResizable 1` with retry backoff.
-     * 4. Launches transient DexWindowAgent so existing fullscreen tasks reactivated from
-     *    phone Recents (like WhatsApp) are automatically converted into floating desktop windows.
-     * 5. Re-verifies windowing mode after CastAodActivity starts so One UI never reverts it.
-     */
-    private fun configureOneUiDexDisplayAsync() {
-        Thread({
-            try {
-                val vdId = resolveDexVirtualDisplayIdSync()
-                if (closed.get() || vdId <= 0) return@Thread
-
-                // Let SecondaryLauncher + Wallpaper + DeX Taskbar finish initial attach before flipping to freeform
-                Thread.sleep(350)
-                if (closed.get()) return@Thread
-
-                if (dexFreeformWindows) {
-                    var ok = applyAndVerifyDexWindowingModeSync(vdId, freeform = true)
-                    var retry = 0
-                    while (!ok && retry < 2 && !closed.get()) {
-                        retry++
-                        Thread.sleep(500L * retry)
-                        if (closed.get()) return@Thread
-                        ok = applyAndVerifyDexWindowingModeSync(vdId, freeform = true)
-                    }
-                }
-
-                // Launch live DexWindowAgent (converts reactivated fullscreen tasks like WhatsApp to freeform)
-                startDexWindowAgent(vdId, enforceFreeform = dexFreeformWindows)
-
-                val flatCmd = buildString {
-                    append("timeout 2 dumpsys trust 2>/dev/null | grep -m1 \"deviceLocked=\"; ")
-                    append("timeout 2 dumpsys window policy 2>/dev/null | grep -m1 \"isStatusBarKeyguard=\"; ")
-                    append("timeout 2 dumpsys window 2>/dev/null | grep -m1 \"mShowingLockscreen=\"; ")
-                    append("timeout 2 settings get global task_bar 2>/dev/null | sed 's/^/TB=/'; ")
-                    append("timeout 2 settings get global dex_on_external_display 2>/dev/null | sed 's/^/DEXEXT=/'; ")
-                    append("timeout 2 cmd window get-display-windowing-mode -d $vdId 2>/dev/null; ")
-                    append("timeout 3 dumpsys window displays 2>/dev/null | grep -E \"Display: mDisplayId=|Taskbar|NavigationBar|StatusBar|SecondaryLauncher|mCurrentFocus\" | head -n 30")
-                }
-                val out = adbClient.shell(flatCmd)
-                DiagnosticLogBuffer.i(TAG, "OneUI DeX display #$vdId diag:\n${out.trim()}")
-
-                val isLocked = com.foldlink.app.device.DeviceInspector.parsePhoneLockState(out)
-                val tbVal = out.lineSequence().firstOrNull { it.startsWith("TB=") }?.substringAfter("TB=")?.trim()
-                val s = com.foldlink.app.i18n.stringsForCode(settings.languageCode)
-                if (isLocked) {
-                    onDexStatusHint(s.dexLockedHint(profile.displayTitle))
-                } else if (tbVal == "0") {
-                    onDexStatusHint(s.dexTaskbarDisabledHint(profile.displayTitle))
-                }
-
-                // Post-AOD safety check: verify One UI didn't reset display windowing mode when CastAodActivity started
-                if (dexFreeformWindows && !closed.get()) {
-                    Thread.sleep(2200)
-                    if (!closed.get()) {
-                        val checkOut = adbClient.shell("timeout 2 cmd window get-display-windowing-mode -d $vdId 2>&1")
-                        if (!DexDisplayHelper.isFreeformVerified(checkOut)) {
-                            DiagnosticLogBuffer.w(TAG, "OneUI DeX display #$vdId mode drifted after AOD -> re-applying freeform")
-                            applyAndVerifyDexWindowingModeSync(vdId, freeform = true)
-                            sendDexAgentCommand("ENFORCE_ON")
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                DiagnosticLogBuffer.w(TAG, "DeX config/diag warning: ${e.message}")
-            }
-        }, "FoldLink-DeXConfig").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
-    /**
-     * Live toggles the active DeX VirtualDisplay between freeform resizable windows (5)
-     * and fullscreen (1) without restarting the session or modifying global phone settings.
-     */
-    fun setDexFreeformMode(enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
-        if (closed.get() || displayMode != DisplayMode.DESKTOP_DEX) {
-            onDone(false)
-            return
-        }
-        Thread({
-            val ok = try {
-                val vdId = resolveDexVirtualDisplayIdSync()
-                if (vdId <= 0 || closed.get()) {
-                    false
-                } else {
-                    val verified = applyAndVerifyDexWindowingModeSync(vdId, freeform = enabled)
-                    if (enabled && (dexAgentChannel == null || dexAgentChannel?.isClosed == true)) {
-                        startDexWindowAgent(vdId, enforceFreeform = true)
-                    } else {
-                        sendDexAgentCommand(if (enabled) "ENFORCE_ON" else "ENFORCE_OFF")
-                    }
-                    verified
-                }
-            } catch (e: Exception) {
-                DiagnosticLogBuffer.w(TAG, "Failed to switch DeX windowing mode: ${e.message}")
-                false
-            }
-            onDone(ok)
-        }, "FoldLink-DeXModeToggle").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
-    /**
-     * Immediately converts & cascades all currently visible apps on the DeX display into
-     * movable, resizable floating desktop windows.
-     */
-    fun cascadeDexWindowsNow(onDone: (Boolean) -> Unit = {}) {
-        if (closed.get() || displayMode != DisplayMode.DESKTOP_DEX) {
-            onDone(false)
-            return
-        }
-        Thread({
-            val ok = try {
-                val vdId = resolveDexVirtualDisplayIdSync()
-                if (vdId <= 0 || closed.get()) {
-                    false
-                } else {
-                    applyAndVerifyDexWindowingModeSync(vdId, freeform = true)
-                    if (dexAgentChannel == null || dexAgentChannel?.isClosed == true) {
-                        startDexWindowAgent(vdId, enforceFreeform = true)
-                        Thread.sleep(250)
-                    }
-                    sendDexAgentCommand("CASCADE_NOW")
-                }
-            } catch (e: Exception) {
-                DiagnosticLogBuffer.w(TAG, "Failed to cascade DeX windows: ${e.message}")
-                false
-            }
-            onDone(ok)
-        }, "FoldLink-DeXCascade").apply {
-            isDaemon = true
-            start()
-        }
     }
 
     private fun resolveDirectLanIp(): String? {
@@ -573,7 +328,7 @@ class ScrcpySession(
 
     private fun effectiveBitrateMbps(): Int {
         val isWifi = adbClient.transportType != AdbTransportType.USB
-        return if (isWifi && settings.lowLatencyWifiMode && displayMode != DisplayMode.DESKTOP_DEX) {
+        return if (isWifi && settings.lowLatencyWifiMode) {
             settings.bitRateMbps.coerceIn(4, 12)
         } else {
             settings.bitRateMbps.coerceIn(4, 32)
@@ -586,13 +341,12 @@ class ScrcpySession(
         audioActive: Boolean,
         useCleanup: Boolean
     ): String {
-        val isDex = displayMode == DisplayMode.DESKTOP_DEX
         val args = mutableListOf(
             "CLASSPATH=$jarPath",
             "app_process", "/",
             "com.genymobile.scrcpy.Server", ScrcpyServerDeployer.SERVER_VERSION,
             "scid=$scidHex",
-            "log_level=${if (isDex) "info" else "warn"}",
+            "log_level=warn",
             "tunnel_forward=true",
             "send_dummy_byte=true",
             "send_device_meta=true",
@@ -621,9 +375,7 @@ class ScrcpySession(
             if (virtualDisplaySpec.flexDisplay) {
                 args.add("flex_display=true")
             }
-            if (!isDex) {
-                args.add("display_ime_policy=${if (settings.hidePhoneSoftKeyboard) "hide" else "local"}")
-            }
+            args.add("display_ime_policy=${if (settings.hidePhoneSoftKeyboard) "hide" else "local"}")
         } else {
             if (targetDisplayId != null && targetDisplayId >= 0) {
                 args.add("display_id=$targetDisplayId")
@@ -880,8 +632,8 @@ class ScrcpySession(
 
     fun resizeVirtualDisplay(width: Int, height: Int) {
         if (virtualDisplaySpec?.flexDisplay == true) {
-            val alignedW = (width.coerceIn(480, 2560) / 16) * 16
-            val alignedH = (height.coerceIn(480, 2560) / 16) * 16
+            val alignedW = (width.coerceIn(320, 2560) / 16) * 16
+            val alignedH = (height.coerceIn(320, 2560) / 16) * 16
             DiagnosticLogBuffer.i(TAG, "TYPE_RESIZE_DISPLAY -> ${alignedW}x$alignedH")
             sendControl(ScrcpyProtocol.encodeResizeDisplay(alignedW, alignedH))
         }
@@ -909,18 +661,12 @@ class ScrcpySession(
         } catch (_: Exception) {
         }
         directBridgeBundle = null
-        try {
-            sendDexAgentCommand("QUIT")
-        } catch (_: Exception) {
-        }
-        listOf(dexAgentChannel, controlChannel, audioChannel, videoChannel, serverShellChannel).forEach { ch ->
+        listOf(controlChannel, audioChannel, videoChannel, serverShellChannel).forEach { ch ->
             try {
                 ch?.close()
             } catch (_: Exception) {
             }
         }
-        dexAgentChannel = null
-        dexAgentLogThread?.interrupt()
         controlWriteThread?.interrupt()
         controlReadThread?.interrupt()
         serverLogThread?.interrupt()

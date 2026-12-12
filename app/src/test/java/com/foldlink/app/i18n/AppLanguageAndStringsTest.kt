@@ -1,6 +1,5 @@
 package com.foldlink.app.i18n
 
-import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DisplayMode
 import com.foldlink.app.device.FoldPosture
 import org.junit.Assert.assertEquals
@@ -10,11 +9,6 @@ import org.junit.Test
 import java.util.Locale
 
 class AppLanguageAndStringsTest {
-
-    @Test
-    fun `donate URL points to verified Ko-fi page`() {
-        assertEquals("https://ko-fi.com/ivan_1981", DONATE_URL)
-    }
 
     @Test
     fun `auto mode detects all 11 supported system locales accurately`() {
@@ -64,18 +58,13 @@ class AppLanguageAndStringsTest {
 
         concreteLanguages.forEach { lang ->
             val s = stringsFor(lang)
-            assertTrue("${lang.code} donateLabel blank", s.donateLabel.isNotBlank())
             assertTrue("${lang.code} tabApps blank", s.tabApps.isNotBlank())
             assertTrue("${lang.code} tabMirror blank", s.tabMirror.isNotBlank())
-            assertTrue("${lang.code} tabDex blank", s.tabDex.isNotBlank())
-            assertTrue("${lang.code} tabDesktop blank", s.tabDesktop.isNotBlank())
+            assertTrue("${lang.code} tabNotifications blank", s.tabNotifications.isNotBlank())
             assertTrue("${lang.code} connectYourPhone blank", s.connectYourPhone.isNotBlank())
-
-            // Device-aware labels: Samsung -> DeX, generic Android -> Desktop
-            assertEquals("DeX", s.desktopTabLabel(isSamsung = true))
-            assertEquals(s.tabDesktop, s.desktopTabLabel(isSamsung = false))
-            assertEquals(s.chipFold43, s.foldOrTabletChip(isFoldable = true))
-            assertEquals(s.chipTablet43, s.foldOrTabletChip(isFoldable = false))
+            assertTrue("${lang.code} setupDescription blank", s.setupDescription.isNotBlank())
+            assertFalse("${lang.code} setupDescription should not mention DeX", s.setupDescription.contains("DeX", ignoreCase = true))
+            assertFalse("${lang.code} usbSamsungSubtitle should not mention DeX", s.usbSamsungSubtitle.contains("DeX", ignoreCase = true))
 
             // Templates must substitute cleanly without leftover {placeholders}
             val maxWin = s.maxWindowsReached(4)
@@ -92,33 +81,12 @@ class AppLanguageAndStringsTest {
             assertTrue(reconnecting.contains("2"))
             assertFalse(reconnecting.contains("{host}"))
 
-            val lockedHint = s.dexLockedHint("Pixel 9 Pro")
-            assertTrue(lockedHint.contains("Pixel 9 Pro"))
-            assertFalse(lockedHint.contains("{device}"))
-
-            val taskbarHint = s.dexTaskbarDisabledHint("Galaxy S25")
-            assertTrue(taskbarHint.contains("Galaxy S25"))
-            assertFalse(taskbarHint.contains("{device}"))
-
             FoldPosture.entries.forEach { posture ->
                 assertTrue(s.postureLabel(posture).isNotBlank())
             }
-            DesktopResolutionPreset.entries.forEach { preset ->
-                assertTrue(s.presetLabel(preset).isNotBlank())
-            }
             DisplayMode.entries.forEach { mode ->
-                assertTrue(s.shortModeLabel(mode, isSamsung = true, isFoldable = true).isNotBlank())
-                assertTrue(s.shortModeLabel(mode, isSamsung = false, isFoldable = false).isNotBlank())
+                assertTrue(s.shortModeLabel(mode).isNotBlank())
             }
         }
-    }
-
-    @Test
-    fun `spanish and english donate labels match user expectations`() {
-        assertEquals("Donar", stringsFor(AppLanguage.ES).donateLabel)
-        assertEquals("Donate", stringsFor(AppLanguage.EN).donateLabel)
-        assertEquals("Doar", stringsFor(AppLanguage.PT).donateLabel)
-        assertEquals("Spenden", stringsFor(AppLanguage.DE).donateLabel)
-        assertEquals("Dona", stringsFor(AppLanguage.IT).donateLabel)
     }
 }

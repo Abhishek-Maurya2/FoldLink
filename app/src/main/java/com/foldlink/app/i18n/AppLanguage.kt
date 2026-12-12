@@ -2,8 +2,6 @@ package com.foldlink.app.i18n
 
 import java.util.Locale
 
-const val DONATE_URL = "https://ko-fi.com/ivan_1981"
-
 /**
  * Supported UI languages for FoldLink.
  * [AUTO] detects the device/OS system locale automatically and falls back to [EN]

@@ -35,7 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
@@ -43,8 +42,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DesktopWindows
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
@@ -59,12 +56,10 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SpeakerPhone
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.TabletMac
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiProtectedSetup
@@ -118,7 +113,6 @@ import com.foldlink.app.clipboard.ClipboardStatusKind
 import com.foldlink.app.companion.CallStatus
 import com.foldlink.app.companion.PhoneCallState
 import com.foldlink.app.companion.PhoneNotification
-import com.foldlink.app.device.DesktopResolutionPreset
 import com.foldlink.app.device.DisplayMode
 import com.foldlink.app.device.FoldPosture
 import com.foldlink.app.device.RemoteAppInfo
@@ -135,8 +129,6 @@ import com.foldlink.app.viewmodel.ConnectionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
-
-private val KoFiAccent = Color(0xFFFF5E5B)
 
 private enum class DrawerOverlayPanel {
     NONE,
@@ -157,7 +149,7 @@ private enum class AppDrawerFilter {
  * Compact floating launcher:
  * - Multi-device dropdown switcher
  * - Live Incoming/Active Call Control Card (Answer / Hang up / Phone Speaker)
- * - Primary entries: Apps, Mirror, DeX / Desktop, Donate (Ko-fi), Clipboard
+ * - Primary entries: Apps, Alerts, Mirror, Clipboard
  * - Real-icon 4-column App Drawer (Search, Recents, Favorites, Sensitive-app exclusion, Shortcuts)
  * - Persistent Phone Music & Audio control strip
  */
@@ -178,7 +170,6 @@ fun AppCastLauncherScreen(
     onToggleFavorite: (String) -> Unit,
     onPinShortcut: (RemoteAppInfo) -> Unit,
     onLaunchScreenMode: (DisplayMode) -> Unit,
-    onOpenDonate: () -> Unit,
     onPushClipboard: (Boolean) -> Unit,
     onPullClipboard: () -> Unit,
     onSendCustomClipboard: (String, Boolean) -> Unit,
@@ -237,7 +228,6 @@ fun AppCastLauncherScreen(
                 onRemoveSaved = onRemoveSaved,
                 onToggleSavedAutoConnect = onToggleSavedAutoConnect,
                 onDisconnect = onDisconnect,
-                onOpenDonate = onOpenDonate,
                 onSelectLanguage = { lang -> onUpdateSettings { it.copy(languageCode = lang.code) } }
             )
             return
@@ -599,7 +589,6 @@ fun AppCastLauncherScreen(
                     onRefreshApps()
                 },
                 onOpenDevices = { activeOverlay = DrawerOverlayPanel.DEVICES },
-                onOpenDonate = onOpenDonate,
                 onCopyDiagnostics = onCopyDiagnostics,
                 onUpdate = onUpdateSettings
             )
@@ -753,10 +742,8 @@ fun AppCastLauncherScreen(
                             items(filteredApps, key = { it.packageName }) { app ->
                                 AppCastIconTile(
                                     app = app,
-                                    isFoldable = profile.isFoldable,
                                     loadIconBitmap = loadIconBitmap,
                                     onOpenDefault = { onLaunchApp(app, null) },
-                                    onOpenWithMode = { mode -> onLaunchApp(app, mode) },
                                     onToggleFavorite = { onToggleFavorite(app.packageName) },
                                     onPinShortcut = { onPinShortcut(app) }
                                 )
@@ -779,7 +766,7 @@ fun AppCastLauncherScreen(
                 onNext = { onSendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
             )
 
-            // ---- TRANSVERSAL BOTTOM BAR: Apps | Alerts | Mirror | DeX/Desktop | Donate (Ko-fi) | Clipboard ----
+            // ---- TRANSVERSAL BOTTOM BAR: Apps | Alerts | Mirror | Clipboard ----
             HorizontalDivider(color = FoldLinkColors.BorderSubtle.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
@@ -822,20 +809,6 @@ fun AppCastLauncherScreen(
                     selected = false,
                     modifier = Modifier.weight(1f),
                     onClick = { onLaunchScreenMode(DisplayMode.NATIVE_MIRROR) }
-                )
-                BottomQuickPill(
-                    icon = Icons.Rounded.DesktopWindows,
-                    label = s.desktopTabLabel(profile.isSamsung),
-                    accent = FoldLinkColors.SamsungBlue,
-                    selected = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onLaunchScreenMode(DisplayMode.DESKTOP_DEX) }
-                )
-                BottomDonatePill(
-                    label = s.donateLabel,
-                    contentDesc = s.donateContentDesc,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenDonate
                 )
                 Box(
                     modifier = Modifier
@@ -1048,10 +1021,8 @@ private fun RecentChipTile(
 @Composable
 private fun AppCastIconTile(
     app: RemoteAppInfo,
-    isFoldable: Boolean,
     loadIconBitmap: (String?) -> Bitmap?,
     onOpenDefault: () -> Unit,
-    onOpenWithMode: (DisplayMode) -> Unit,
     onToggleFavorite: () -> Unit,
     onPinShortcut: () -> Unit
 ) {
@@ -1116,31 +1087,6 @@ private fun AppCastIconTile(
             onDismissRequest = { showModeMenu = false }
         ) {
             DropdownMenuItem(
-                text = { Text(s.openFitWindow) },
-                leadingIcon = { Icon(Icons.Rounded.AspectRatio, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    showModeMenu = false
-                    onOpenWithMode(DisplayMode.FREEFORM_APP)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(s.openPortraitPhone) },
-                leadingIcon = { Icon(Icons.Rounded.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    showModeMenu = false
-                    onOpenWithMode(DisplayMode.SMARTPHONE_PORTRAIT)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(s.openFoldOrTabletLabel(isFoldable)) },
-                leadingIcon = { Icon(Icons.Rounded.TabletMac, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    showModeMenu = false
-                    onOpenWithMode(DisplayMode.FOLD_INNER_LANDSCAPE)
-                }
-            )
-            HorizontalDivider()
-            DropdownMenuItem(
                 text = { Text(if (app.isPinned) s.removeFromFavorites else s.addToFavorites) },
                 leadingIcon = {
                     Icon(
@@ -1194,45 +1140,6 @@ private fun BottomQuickPill(
                 color = FoldLinkColors.TextPrimary,
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun BottomDonatePill(
-    label: String,
-    contentDesc: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = KoFiAccent.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, KoFiAccent.copy(alpha = 0.42f)),
-        modifier = modifier
-            .height(34.dp)
-            .clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Favorite,
-                contentDescription = contentDesc,
-                tint = KoFiAccent,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = label,
-                color = Color(0xFFFFB4B2),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1307,16 +1214,8 @@ private fun QuickOptionsPanel(
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactActionChip(s.chipMirror, Icons.Rounded.PhoneAndroid, Modifier.weight(1f)) {
-                    onLaunchMode(DisplayMode.NATIVE_MIRROR)
-                }
-                CompactActionChip(s.foldOrTabletChip(profile.isFoldable), Icons.Rounded.TabletMac, Modifier.weight(1f)) {
-                    onLaunchMode(DisplayMode.FOLD_INNER_LANDSCAPE)
-                }
-                CompactActionChip(s.desktopChipLabel(profile.isSamsung), Icons.Rounded.DesktopWindows, Modifier.weight(1f)) {
-                    onLaunchMode(DisplayMode.DESKTOP_DEX)
-                }
+            CompactActionChip(s.chipMirror, Icons.Rounded.PhoneAndroid, Modifier.fillMaxWidth()) {
+                onLaunchMode(DisplayMode.NATIVE_MIRROR)
             }
 
             HorizontalDivider(color = FoldLinkColors.BorderSubtle)
@@ -1509,15 +1408,12 @@ private fun CompactSettingsPanel(
     onClose: () -> Unit,
     onRefreshApps: () -> Unit,
     onOpenDevices: () -> Unit,
-    onOpenDonate: () -> Unit,
     onCopyDiagnostics: () -> String,
     onUpdate: ((StreamSettings) -> StreamSettings) -> Unit
 ) {
     val s = LocalStrings.current
     val settings = state.settings
     val profile = state.deviceProfile
-    val isSamsung = profile?.isSamsung == true
-    val isFoldable = profile?.isFoldable == true
     var showLogConsole by remember { mutableStateOf(false) }
     var developerTapCount by remember { mutableStateOf(0) }
     val showDeveloperLogs = developerTapCount >= 5
@@ -1599,11 +1495,6 @@ private fun CompactSettingsPanel(
                         color = FoldLinkColors.TextSecondary,
                         fontSize = 10.5.sp
                     )
-                    Text(
-                        "${s.portraitPrefix}: ${profile.foldedWidth}×${profile.foldedHeight}/${profile.foldedDensity} • ${s.foldOrTabletChip(isFoldable)}: ${profile.unfoldedWidth}×${profile.unfoldedHeight}/${profile.unfoldedDensity}",
-                        color = FoldLinkColors.TextSecondary,
-                        fontSize = 10.5.sp
-                    )
                 }
                 if (showDeveloperLogs && state.catalogDiagnostic.isNotBlank()) {
                     Text(state.catalogDiagnostic, color = FoldLinkColors.TextSecondary, fontSize = 10.5.sp)
@@ -1612,20 +1503,6 @@ private fun CompactSettingsPanel(
         }
 
         HorizontalDivider(color = FoldLinkColors.BorderSubtle)
-
-        Text(s.desktopProfileTitle(isSamsung), color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            DesktopResolutionPreset.entries.forEach { preset ->
-                FilterChip(
-                    selected = settings.desktopPreset == preset,
-                    onClick = { onUpdate { it.copy(desktopPreset = preset) } },
-                    label = { Text(s.presetLabel(preset), fontSize = 11.sp) }
-                )
-            }
-        }
 
         Text(s.maxFpsLabel, color = FoldLinkColors.TextSecondary, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1693,35 +1570,6 @@ private fun CompactSettingsPanel(
         SettingSwitch(s.switchTurnScreenOff, settings.turnScreenOffOnMirror) { v -> onUpdate { it.copy(turnScreenOffOnMirror = v) } }
         SettingSwitch(s.switchTurnScreenOffOnApps, settings.turnScreenOffOnApps) { v -> onUpdate { it.copy(turnScreenOffOnApps = v) } }
 
-        HorizontalDivider(color = FoldLinkColors.BorderSubtle)
-
-        // Ko-fi Support Card
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = KoFiAccent.copy(alpha = 0.12f),
-            border = BorderStroke(1.dp, KoFiAccent.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = KoFiAccent, modifier = Modifier.size(22.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(s.supportCardTitle, color = FoldLinkColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Text(s.supportCardSubtitle, color = FoldLinkColors.TextSecondary, fontSize = 11.sp)
-                }
-                Button(
-                    onClick = onOpenDonate,
-                    colors = ButtonDefaults.buttonColors(containerColor = KoFiAccent),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(s.donateLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
         AnimatedVisibility(visible = showDeveloperLogs) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1785,7 +1633,6 @@ private fun CompactSetupView(
     onRemoveSaved: (SavedWifiEndpoint) -> Unit,
     onToggleSavedAutoConnect: (String, Boolean) -> Unit,
     onDisconnect: () -> Unit,
-    onOpenDonate: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit
 ) {
     val s = LocalStrings.current
@@ -1821,7 +1668,7 @@ private fun CompactSetupView(
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Top utility bar: Back/Disconnect + Quick Language Picker + Donate button
+        // Top utility bar: Back/Disconnect + Quick Language Picker
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1875,26 +1722,8 @@ private fun CompactSetupView(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (showBackToDrawer) {
-                    TextButton(onClick = onDisconnect) { Text(s.disconnectLabel, color = FoldLinkColors.DangerRed, fontSize = 12.sp) }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = KoFiAccent.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, KoFiAccent.copy(alpha = 0.42f)),
-                        modifier = Modifier.clickable { onOpenDonate() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Rounded.Favorite, contentDescription = s.donateContentDesc, tint = KoFiAccent, modifier = Modifier.size(14.dp))
-                            Text(s.donateLabel, color = Color(0xFFFFB4B2), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
+            if (showBackToDrawer) {
+                TextButton(onClick = onDisconnect) { Text(s.disconnectLabel, color = FoldLinkColors.DangerRed, fontSize = 12.sp) }
             }
         }
 
