@@ -431,6 +431,18 @@ class FoldLinkController(private val appContext: Context) {
         }
     }
 
+    fun installPrivAppModule() {
+        scope.launch {
+            val res = RootPrivilegeManager.installPrivAppKsuModule(appContext)
+            _state.update { it.copy(rootStatus = res) }
+            when {
+                !res.hasRoot -> showToast("Grant root to FoldLink in KernelSU Manager → Superuser")
+                res.privAppModuleInstalled -> showToast("Priv-App module installed — reboot device once to activate")
+                else -> showToast("Priv-App install failed: ${res.lastError ?: "unknown error"}")
+            }
+        }
+    }
+
     fun toggleAudioMuted() {
         userMutedAudio = !userMutedAudio
         settingsPrefs.edit().putBoolean("user_muted_audio", userMutedAudio).apply()

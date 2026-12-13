@@ -797,8 +797,11 @@ class AndroidHostNotificationShadeAdapter(
         val largeBmp = decodeBase64Bitmap(notif.largeIconB64)
         val bigPicBmp = decodeBoundedBigPicture(notif.bigPicB64, maxWidth = 450, maxHeight = 250)
 
+        val hasSubstName = RootPrivilegeManager.hasSubstituteNotifNamePermission(context)
         val builder = Notification.Builder(context, channelId)
-            .setSubText(notif.appName)
+            .apply {
+                if (!hasSubstName) setSubText(notif.appName)
+            }
             .setContentTitle(notif.title.ifBlank { notif.appName })
             .setContentText(notif.text.ifBlank { notif.bigText ?: "" })
             .setShowWhen(notif.showWhen)
@@ -924,9 +927,12 @@ class AndroidHostNotificationShadeAdapter(
         session.isActive = (media.playbackState == PlaybackState.STATE_PLAYING ||
             media.playbackState == PlaybackState.STATE_BUFFERING)
 
+        val hasSubstName = RootPrivilegeManager.hasSubstituteNotifNamePermission(context)
         val builder = Notification.Builder(context, channelId)
             .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setSubText(notif.appName)
+            .apply {
+                if (!hasSubstName) setSubText(notif.appName)
+            }
             .setContentTitle(titleText)
             .setContentText(artistText)
             .setShowWhen(false)
@@ -1009,10 +1015,13 @@ class AndroidHostNotificationShadeAdapter(
             }
         }
 
+        val hasSubstName = RootPrivilegeManager.hasSubstituteNotifNamePermission(context)
         val builder = Notification.Builder(context, PhoneNotificationSyncManager.CHANNEL_SILENT)
             .setContentTitle(appName)
             .setContentText(previewText)
-            .setSubText(appName)
+            .apply {
+                if (!hasSubstName) setSubText(appName)
+            }
             .setGroup(PhoneNotificationSyncManager.groupKeyForPackage(pkg))
             .setGroupSummary(true)
             .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)

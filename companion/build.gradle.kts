@@ -23,8 +23,8 @@ android {
         applicationId = "com.foldlink.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "5.3.8"
+        versionCode = 19
+        versionName = "5.3.9"
     }
 
     val releaseStorePath = signingProp("storeFile", "FOLDLINK_KEYSTORE_PATH")

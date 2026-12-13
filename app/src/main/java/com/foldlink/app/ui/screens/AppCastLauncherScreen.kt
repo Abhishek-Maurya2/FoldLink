@@ -1555,35 +1555,53 @@ private fun CompactSettingsPanel(
             val rootSummary = when {
                 !rootStatus.checked -> "Checking KernelSU root..."
                 rootStatus.hasRoot && rootStatus.hasSubstNotifName ->
-                    "${rootStatus.ksuVersion ?: "KernelSU"} • Priv-App & Keep-Alive active"
-                rootStatus.hasRoot && rootStatus.optimizationsApplied ->
-                    "${rootStatus.ksuVersion ?: "KernelSU"} • Keep-Alive & Permissions active"
+                    "${rootStatus.ksuVersion ?: "KernelSU"} • Priv-App & native app names active"
+                rootStatus.hasRoot && rootStatus.privAppModuleInstalled ->
+                    "Priv-App module installed — reboot once to activate native app names"
                 rootStatus.hasRoot ->
-                    "${rootStatus.ksuVersion ?: "KernelSU"} • Tap to apply Keep-Alive & Permissions"
+                    "${rootStatus.ksuVersion ?: "KernelSU"} • Tap to install Priv-App module for native app names"
                 else -> "Grant FoldLink in KernelSU Manager → Superuser, then tap"
+            }
+            val actionLabel = when {
+                !rootStatus.hasRoot -> "Check"
+                rootStatus.hasSubstNotifName -> "Re-apply"
+                rootStatus.privAppModuleInstalled -> "Refresh"
+                else -> "Enable Priv-App"
             }
             SegmentedListItem(
                 index = 0,
                 count = 1,
-                headline = "Host Root Privileges",
+                headline = "Host Root & Priv-App",
                 supportingText = rootSummary,
                 leadingContent = {
                     Icon(
                         Icons.Rounded.Security,
                         contentDescription = null,
-                        tint = if (rootStatus.hasRoot) FoldLinkColors.SuccessGreen else FoldLinkColors.TextSecondary,
+                        tint = if (rootStatus.hasSubstNotifName) FoldLinkColors.SuccessGreen else if (rootStatus.hasRoot) FoldLinkColors.PrimaryCyan else FoldLinkColors.TextSecondary,
                         modifier = Modifier.size(18.dp)
                     )
                 },
                 trailingContent = {
                     FilledTonalButton(
-                        onClick = { appController?.applyRootPrivileges() },
+                        onClick = {
+                            if (rootStatus.hasRoot && !rootStatus.hasSubstNotifName) {
+                                appController?.installPrivAppModule()
+                            } else {
+                                appController?.applyRootPrivileges()
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
-                        Text(if (rootStatus.hasRoot) "Re-apply" else "Check", fontSize = 11.5.sp)
+                        Text(actionLabel, fontSize = 11.5.sp)
                     }
                 },
-                onClick = { appController?.applyRootPrivileges() }
+                onClick = {
+                    if (rootStatus.hasRoot && !rootStatus.hasSubstNotifName) {
+                        appController?.installPrivAppModule()
+                    } else {
+                        appController?.applyRootPrivileges()
+                    }
+                }
             )
         }
 

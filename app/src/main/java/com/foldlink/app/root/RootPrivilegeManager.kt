@@ -7,6 +7,7 @@ import android.os.Build
 import com.foldlink.app.util.DiagnosticLogBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 data class RootPrivilegeStatus(
@@ -15,6 +16,7 @@ data class RootPrivilegeStatus(
     val ksuVersion: String? = null,
     val isPrivApp: Boolean = false,
     val hasSubstNotifName: Boolean = false,
+    val privAppModuleInstalled: Boolean = false,
     val optimizationsApplied: Boolean = false,
     val lastError: String? = null
 )
@@ -23,11 +25,13 @@ data class RootPrivilegeStatus(
  * Optional KernelSU / root privilege helper on the host Android device:
  * - Probes root (`su`) and `/system/priv-app` status
  * - Auto-whitelists Doze & background AppOps and grants runtime permissions
- * - Checks `SUBSTITUTE_NOTIFICATION_APP_NAME` for native per-app notification headers
+ * - Installs a KernelSU systemless `/system/priv-app` module so Android grants
+ *   `SUBSTITUTE_NOTIFICATION_APP_NAME` for native per-app notification headers
  */
 object RootPrivilegeManager {
     private const val TAG = "RootPrivilege"
     private const val PERM_SUBSTITUTE_NOTIF_NAME = "android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME"
+    private const val KSU_MODULE_DIR = "/data/adb/modules/foldlink_privapp"
 
     fun hasSubstituteNotifNamePermission(context: Context): Boolean {
         return try {
@@ -59,12 +63,18 @@ object RootPrivilegeManager {
         } else {
             null
         }
+        val moduleInstalled = if (hasRoot) {
+            runSuCommand("[ -f $KSU_MODULE_DIR/module.prop ] && echo yes", timeoutSeconds = 3).stdout.contains("yes")
+        } else {
+            false
+        }
         RootPrivilegeStatus(
             checked = true,
             hasRoot = hasRoot,
             ksuVersion = ksuVer,
             isPrivApp = isPriv,
             hasSubstNotifName = substNotif,
+            privAppModuleInstalled = moduleInstalled,
             optimizationsApplied = false,
             lastError = if (hasRoot) null else idRes.stderr.trim().takeIf { it.isNotBlank() }
         )
@@ -95,6 +105,73 @@ object RootPrivilegeManager {
         base.copy(
             optimizationsApplied = ok,
             lastError = if (ok) null else res.stderr.trim().takeIf { it.isNotBlank() }
+        )
+    }
+
+    /**
+     * Installs a KernelSU systemless module that mounts FoldLink into `/system/priv-app/FoldLink`
+     * with `privapp-permissions-com.foldlink.app.xml` so Android grants
+     * `SUBSTITUTE_NOTIFICATION_APP_NAME` after one reboot.
+     */
+    suspend fun installPrivAppKsuModule(context: Context): RootPrivilegeStatus = withContext(Dispatchers.IO) {
+        val base = applyRootOptimizations(context)
+        if (!base.hasRoot) return@withContext base
+
+        val srcApk = context.applicationInfo.sourceDir
+        if (srcApk.isNullOrBlank() || !File(srcApk).exists()) {
+            return@withContext base.copy(lastError = "APK sourceDir not found")
+        }
+
+        val tmpDir = File(context.cacheDir, "ksu_privapp_tmp").apply { mkdirs() }
+        val modulePropFile = File(tmpDir, "module.prop").apply {
+            writeText(
+                """
+                id=foldlink_privapp
+                name=FoldLink Priv-App Helper
+                version=v1.0
+                versionCode=1
+                author=FoldLink
+                description=Systemlessly mounts FoldLink into /system/priv-app for native notification app names.
+                """.trimIndent() + "\n"
+            )
+        }
+        val privPermXmlFile = File(tmpDir, "privapp-permissions-com.foldlink.app.xml").apply {
+            writeText(
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <permissions>
+                    <privapp-permissions package="com.foldlink.app">
+                        <permission name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME" />
+                    </privapp-permissions>
+                </permissions>
+                """.trimIndent() + "\n"
+            )
+        }
+
+        val privAppDir = "$KSU_MODULE_DIR/system/priv-app/FoldLink"
+        val permDir = "$KSU_MODULE_DIR/system/etc/permissions"
+        val script = listOf(
+            "mkdir -p $privAppDir $permDir",
+            "cp '${modulePropFile.absolutePath}' $KSU_MODULE_DIR/module.prop",
+            "cp '${privPermXmlFile.absolutePath}' $permDir/privapp-permissions-com.foldlink.app.xml",
+            "cp '$srcApk' $privAppDir/FoldLink.apk",
+            "chmod 0755 $KSU_MODULE_DIR $KSU_MODULE_DIR/system $KSU_MODULE_DIR/system/priv-app $privAppDir $KSU_MODULE_DIR/system/etc $permDir",
+            "chmod 0644 $KSU_MODULE_DIR/module.prop $permDir/privapp-permissions-com.foldlink.app.xml $privAppDir/FoldLink.apk",
+            "rm -f $KSU_MODULE_DIR/disable $KSU_MODULE_DIR/remove"
+        ).joinToString(" && ")
+
+        val res = runSuCommand(script, timeoutSeconds = 12)
+        tmpDir.deleteRecursively()
+
+        if (res.exitCode == 0) {
+            DiagnosticLogBuffer.i(TAG, "Installed KernelSU priv-app module at $KSU_MODULE_DIR (reboot required)")
+        } else {
+            DiagnosticLogBuffer.w(TAG, "KernelSU priv-app install failed (${res.exitCode}): ${res.stderr.trim()}")
+        }
+
+        base.copy(
+            privAppModuleInstalled = res.exitCode == 0 || base.privAppModuleInstalled,
+            lastError = if (res.exitCode == 0) null else res.stderr.trim().takeIf { it.isNotBlank() }
         )
     }
 
