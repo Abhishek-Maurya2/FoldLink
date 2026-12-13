@@ -1566,7 +1566,7 @@ private fun CompactSettingsPanel(
                 index = 0,
                 count = 1,
                 headline = "Host Root Privileges",
-                supporting = rootSummary,
+                supportingText = rootSummary,
                 leadingContent = {
                     Icon(
                         Icons.Rounded.Security,
