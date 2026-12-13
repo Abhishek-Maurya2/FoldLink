@@ -40,9 +40,9 @@ object RootPrivilegeManager {
     fun isPrivilegedSystemApp(context: Context): Boolean {
         return try {
             val info = context.applicationInfo
-            val privFlag = (info.flags and ApplicationInfo.FLAG_PRIVILEGED) != 0
+            val sysFlag = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val src = info.sourceDir.orEmpty()
-            privFlag || src.contains("/priv-app/")
+            src.contains("/priv-app/") || (sysFlag && hasSubstituteNotifNamePermission(context))
         } catch (_: Exception) {
             false
         }
