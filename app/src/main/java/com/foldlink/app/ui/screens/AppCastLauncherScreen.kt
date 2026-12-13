@@ -1194,6 +1194,9 @@ private fun CompactSettingsPanel(
     val settings = state.settings
     val profile = state.deviceProfile
     val updateState = state.updateState
+    val rootStatus = state.rootStatus
+    val appContext = LocalContext.current.applicationContext
+    val appController = remember(appContext) { (appContext as? FoldLinkApplication)?.controller }
     var showLogConsole by remember { mutableStateOf(false) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var tokenDraft by remember { mutableStateOf("") }
@@ -1545,6 +1548,42 @@ private fun CompactSettingsPanel(
                 checked = settings.autoConnectKnownDevices,
                 leadingContent = { Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 onCheckedChange = { v -> onUpdate { it.copy(autoConnectKnownDevices = v) } }
+            )
+        }
+
+        SegmentedListColumn(title = "KernelSU & Root Privileges") {
+            val rootSummary = when {
+                !rootStatus.checked -> "Checking KernelSU root..."
+                rootStatus.hasRoot && rootStatus.hasSubstNotifName ->
+                    "${rootStatus.ksuVersion ?: "KernelSU"} • Priv-App & Keep-Alive active"
+                rootStatus.hasRoot && rootStatus.optimizationsApplied ->
+                    "${rootStatus.ksuVersion ?: "KernelSU"} • Keep-Alive & Permissions active"
+                rootStatus.hasRoot ->
+                    "${rootStatus.ksuVersion ?: "KernelSU"} • Tap to apply Keep-Alive & Permissions"
+                else -> "Grant FoldLink in KernelSU Manager → Superuser, then tap"
+            }
+            SegmentedListItem(
+                index = 0,
+                count = 1,
+                headline = "Host Root Privileges",
+                supporting = rootSummary,
+                leadingContent = {
+                    Icon(
+                        Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = if (rootStatus.hasRoot) FoldLinkColors.SuccessGreen else FoldLinkColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                trailingContent = {
+                    FilledTonalButton(
+                        onClick = { appController?.applyRootPrivileges() },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (rootStatus.hasRoot) "Re-apply" else "Check", fontSize = 11.5.sp)
+                    }
+                },
+                onClick = { appController?.applyRootPrivileges() }
             )
         }
 

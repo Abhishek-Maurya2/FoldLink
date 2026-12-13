@@ -33,6 +33,7 @@ import com.foldlink.app.companion.PhoneCallState
 import com.foldlink.app.companion.PhoneMediaMetadata
 import com.foldlink.app.companion.PhoneNotifKind
 import com.foldlink.app.companion.PhoneNotification
+import com.foldlink.app.root.RootPrivilegeManager
 import com.foldlink.app.util.DiagnosticLogBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -716,9 +717,14 @@ class AndroidHostNotificationShadeAdapter(
     private val mediaSessionLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private fun preferSmallIconExtras(): Bundle {
+    private fun preferSmallIconExtras(substituteAppName: String? = null): Bundle {
         return Bundle().apply {
             putBoolean("android.app.preferSmallIcon", true)
+            if (!substituteAppName.isNullOrBlank() &&
+                RootPrivilegeManager.hasSubstituteNotifNamePermission(context)
+            ) {
+                putString("android.substName", substituteAppName)
+            }
         }
     }
 
@@ -814,7 +820,7 @@ class AndroidHostNotificationShadeAdapter(
             )
             .setContentIntent(buildTapPendingIntent(notif.key, notif.pkg, notif.appName))
             .setDeleteIntent(buildDismissPendingIntent(notif.key))
-            .addExtras(preferSmallIconExtras())
+            .addExtras(preferSmallIconExtras(notif.appName))
 
         if (!PhoneNotificationSyncManager.isMediaNotification(notif)) {
             builder.setGroup(PhoneNotificationSyncManager.groupKeyForPackage(notif.pkg))
@@ -936,7 +942,7 @@ class AndroidHostNotificationShadeAdapter(
             )
             .setContentIntent(buildTapPendingIntent(notif.key, notif.pkg, notif.appName))
             .setDeleteIntent(buildDismissPendingIntent(notif.key))
-            .addExtras(preferSmallIconExtras())
+            .addExtras(preferSmallIconExtras(notif.appName))
 
         if (notif.accentColor != 0) {
             builder.setColor(notif.accentColor)
@@ -1015,7 +1021,7 @@ class AndroidHostNotificationShadeAdapter(
             .setStyle(inboxStyle)
             .setContentIntent(buildTapPendingIntent(items.first().key, pkg, appName))
             .setDeleteIntent(buildDismissAppGroupPendingIntent(pkg))
-            .addExtras(preferSmallIconExtras())
+            .addExtras(preferSmallIconExtras(appName))
 
         if (firstSmallBmp != null) {
             builder.setSmallIcon(Icon.createWithBitmap(firstSmallBmp))

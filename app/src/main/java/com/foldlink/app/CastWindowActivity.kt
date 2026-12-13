@@ -8,8 +8,6 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
-import android.view.WindowInsetsController
-import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -76,7 +74,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -141,9 +138,6 @@ class CastWindowActivity : ComponentActivity() {
     private var isAudioActiveOnThisWindow by mutableStateOf(true)
     private var isPhoneScreenOff by mutableStateOf(false)
     private var showTopBar by mutableStateOf(true)
-    private var captionBarHeightPx by mutableIntStateOf(0)
-    private var captionStartPadPx by mutableIntStateOf(0)
-    private var captionEndPadPx by mutableIntStateOf(0)
     private var selectedMirrorDisplayId by mutableStateOf<Int?>(null)
 
     @Volatile
@@ -239,40 +233,6 @@ class CastWindowActivity : ComponentActivity() {
 
         applyGooglebookTaskDescription(windowTitle, controller.loadAppIconBitmap(iconPathArg))
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (Build.VERSION.SDK_INT >= 35) {
-            window.insetsController?.setSystemBarsAppearance(
-                WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND,
-                WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
-            )
-        }
-        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val cap = insets.getInsets(android.view.WindowInsets.Type.captionBar())
-                captionBarHeightPx = cap.top
-                if (Build.VERSION.SDK_INT >= 35 && cap.top > 0) {
-                    val rects = insets.getBoundingRects(android.view.WindowInsets.Type.captionBar())
-                    var leftPad = 0
-                    var rightPad = 0
-                    val midX = view.width / 2
-                    for (r in rects) {
-                        if (r.left < midX) {
-                            if (r.right > leftPad) leftPad = r.right
-                        } else {
-                            val fromRight = (view.width - r.left).coerceAtLeast(0)
-                            if (fromRight > rightPad) rightPad = fromRight
-                        }
-                    }
-                    captionStartPadPx = leftPad
-                    captionEndPadPx = rightPad
-                } else {
-                    captionStartPadPx = 0
-                    captionEndPadPx = 0
-                }
-            }
-            insets
-        }
-
         setContent {
             val coreState by controller.state.collectAsStateWithLifecycle()
             val resolvedLang = AppLanguage.resolve(null)
@@ -309,9 +269,6 @@ class CastWindowActivity : ComponentActivity() {
                         isMuted = coreState.audioMuted || !coreState.audioStreaming,
                         isPhoneScreenOff = isPhoneScreenOff,
                         showTopBar = showTopBar,
-                        captionBarHeightPx = captionBarHeightPx,
-                        captionStartPadPx = captionStartPadPx,
-                        captionEndPadPx = captionEndPadPx,
                         inputMapper = inputMapper,
                         onSurfaceAvailable = { surf ->
                             activeSurface = surf
@@ -817,9 +774,6 @@ private fun CastWindowContent(
     isMuted: Boolean,
     isPhoneScreenOff: Boolean,
     showTopBar: Boolean,
-    captionBarHeightPx: Int,
-    captionStartPadPx: Int,
-    captionEndPadPx: Int,
     inputMapper: DesktopInputMapper,
     onSurfaceAvailable: (Surface) -> Unit,
     onSurfaceDestroyed: () -> Unit,
@@ -845,12 +799,7 @@ private fun CastWindowContent(
     onDismissInfo: () -> Unit
 ) {
     val s = LocalStrings.current
-    val density = LocalDensity.current
     var showOverflowMenu by remember { mutableStateOf(false) }
-    val captionBarDp = with(density) { captionBarHeightPx.toDp() }
-    val captionStartDp = with(density) { captionStartPadPx.toDp() }
-    val captionEndDp = with(density) { captionEndPadPx.toDp() }
-    val inCaptionBar = captionBarHeightPx > 0
 
     Column(
         modifier = Modifier
@@ -865,11 +814,8 @@ private fun CastWindowContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (inCaptionBar) captionBarDp.coerceAtLeast(38.dp) else 38.dp)
-                        .padding(
-                            start = if (inCaptionBar) captionStartDp + 6.dp else 8.dp,
-                            end = if (inCaptionBar) captionEndDp + 6.dp else 8.dp
-                        ),
+                        .height(38.dp)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -904,19 +850,7 @@ private fun CastWindowContent(
                         horizontalPadding = 8.dp
                     )
 
-                    if (inCaptionBar) {
-                        Text(
-                            text = title,
-                            color = FoldLinkColors.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
+                    Spacer(modifier = Modifier.weight(1f))
 
                     if (liveFps > 0 || usingDirectLan) {
                         val badge = buildString {

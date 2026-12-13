@@ -56,6 +56,8 @@ import com.foldlink.app.i18n.AppStrings
 import com.foldlink.app.i18n.stringsForCode
 import com.foldlink.app.notifications.PhoneAppNotifGroup
 import com.foldlink.app.notifications.PhoneNotificationSyncManager
+import com.foldlink.app.root.RootPrivilegeManager
+import com.foldlink.app.root.RootPrivilegeStatus
 import com.foldlink.app.scrcpy.ScrcpyAudioBridge
 import com.foldlink.app.scrcpy.ScrcpySession
 import com.foldlink.app.util.DiagnosticLogBuffer
@@ -114,7 +116,8 @@ data class FoldLinkCoreState(
     val phoneNotifications: List<PhoneNotification> = emptyList(),
     val phoneNotificationGroups: List<PhoneAppNotifGroup> = emptyList(),
     val notifAccessState: NotifAccessState = NotifAccessState(),
-    val updateState: AppUpdateState = AppUpdateState()
+    val updateState: AppUpdateState = AppUpdateState(),
+    val rootStatus: RootPrivilegeStatus = RootPrivilegeStatus()
 )
 
 /**
@@ -306,6 +309,15 @@ class FoldLinkController(private val appContext: Context) {
 
         // Persistent background audio stream state
         scope.launch {
+            val probed = RootPrivilegeManager.probeRootStatus(appContext)
+            val resolved = if (probed.hasRoot) {
+                RootPrivilegeManager.applyRootOptimizations(appContext)
+            } else {
+                probed
+            }
+            _state.update { it.copy(rootStatus = resolved) }
+        }
+        scope.launch {
             audioBridge.isStreaming.collect { streaming ->
                 _state.update { it.copy(audioStreaming = streaming) }
             }
@@ -406,6 +418,18 @@ class FoldLinkController(private val appContext: Context) {
     }
 
     // ---- Persistent Music / Audio & Media Controls ----
+
+    fun applyRootPrivileges() {
+        scope.launch {
+            val res = RootPrivilegeManager.applyRootOptimizations(appContext)
+            _state.update { it.copy(rootStatus = res) }
+            if (res.hasRoot && res.optimizationsApplied) {
+                showToast("KernelSU root keep-alive & permissions applied")
+            } else if (!res.hasRoot) {
+                showToast("Grant root to FoldLink in KernelSU Manager → Superuser")
+            }
+        }
+    }
 
     fun toggleAudioMuted() {
         userMutedAudio = !userMutedAudio
